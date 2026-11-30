@@ -1,0 +1,82 @@
+{
+  "parser_boundary": [
+    {
+      "input": "١٢",
+      "result": 12.0
+    },
+    {
+      "input": "１２",
+      "result": 12.0
+    },
+    {
+      "input": "٠١:٣٠",
+      "result": 90.0
+    },
+    {
+      "input": "1:2:3",
+      "result": 3723.0
+    },
+    {
+      "input": "1:60",
+      "result": 120.0
+    },
+    {
+      "input": " 01 : 30.5 ",
+      "result": 90.5
+    },
+    {
+      "input": "+1",
+      "result": null
+    },
+    {
+      "input": "1e3",
+      "result": null
+    },
+    {
+      "input": "00.",
+      "result": null
+    },
+    {
+      "input": "1..2",
+      "result": null
+    },
+    {
+      "input": "1:2:",
+      "result": null
+    },
+    {
+      "input": "١:٢",
+      "result": 62.0
+    },
+    {
+      "input": "00:-0",
+      "result": null
+    },
+    {
+      "input": "-0",
+      "result": null
+    },
+    {
+      "input": "nan",
+      "result": null
+    },
+    {
+      "input": "inf",
+      "result": null
+    }
+  ],
+  "web_boundary_probes": [
+    {
+      "name": "empty_title_refresh",
+      "returncode": 0,
+      "stdout": "{\n  \"no_server_rows_after_refresh\": 0,\n  \"existing_rows_after_refresh\": 1,\n  \"existing_title_after_refresh\": \"\"\n}\n",
+      "stderr": ""
+    },
+    {
+      "name": "chapter_save_new_draft",
+      "returncode": 0,
+      "stdout": "{\n  \"titles\": [\n    \"Submitted\",\n    \"Newer unsaved\"\n  ]\n}\n",
+      "stderr": ""
+    }
+  ]
+}

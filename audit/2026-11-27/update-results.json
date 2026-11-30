@@ -1,0 +1,386 @@
+{
+  "translation_delete": [
+    {
+      "first_http_status": 200,
+      "route_status": 404,
+      "calls": [
+        {
+          "after_delete": false,
+          "phase": "translation",
+          "ids": [
+            "p0000",
+            "p0001",
+            "p0002",
+            "p0003",
+            "p0004",
+            "p0005",
+            "p0006",
+            "p0007",
+            "p0008",
+            "p0009",
+            "p0010",
+            "p0011",
+            "p0012",
+            "p0013",
+            "p0014",
+            "p0015",
+            "p0016",
+            "p0017",
+            "p0018",
+            "p0019"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "review",
+          "ids": [
+            "p0000",
+            "p0001",
+            "p0002",
+            "p0003",
+            "p0004",
+            "p0005",
+            "p0006",
+            "p0007",
+            "p0008",
+            "p0009",
+            "p0010",
+            "p0011",
+            "p0012",
+            "p0013",
+            "p0014",
+            "p0015",
+            "p0016",
+            "p0017",
+            "p0018",
+            "p0019"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "translation",
+          "ids": [
+            "p0020"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "review",
+          "ids": [
+            "p0020"
+          ]
+        }
+      ],
+      "requests_after_delete": 3,
+      "directory_recreated": false
+    },
+    {
+      "first_http_status": 400,
+      "route_status": 404,
+      "calls": [
+        {
+          "after_delete": false,
+          "phase": "translation",
+          "ids": [
+            "p0000",
+            "p0001",
+            "p0002",
+            "p0003",
+            "p0004",
+            "p0005",
+            "p0006",
+            "p0007",
+            "p0008",
+            "p0009",
+            "p0010",
+            "p0011",
+            "p0012",
+            "p0013",
+            "p0014",
+            "p0015",
+            "p0016",
+            "p0017",
+            "p0018",
+            "p0019"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "translation",
+          "ids": [
+            "p0000",
+            "p0001",
+            "p0002",
+            "p0003",
+            "p0004",
+            "p0005",
+            "p0006",
+            "p0007",
+            "p0008",
+            "p0009",
+            "p0010",
+            "p0011",
+            "p0012",
+            "p0013",
+            "p0014",
+            "p0015",
+            "p0016",
+            "p0017",
+            "p0018",
+            "p0019"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "review",
+          "ids": [
+            "p0000",
+            "p0001",
+            "p0002",
+            "p0003",
+            "p0004",
+            "p0005",
+            "p0006",
+            "p0007",
+            "p0008",
+            "p0009",
+            "p0010",
+            "p0011",
+            "p0012",
+            "p0013",
+            "p0014",
+            "p0015",
+            "p0016",
+            "p0017",
+            "p0018",
+            "p0019"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "translation",
+          "ids": [
+            "p0020"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "review",
+          "ids": [
+            "p0020"
+          ]
+        }
+      ],
+      "requests_after_delete": 4,
+      "directory_recreated": false
+    },
+    {
+      "first_http_status": 503,
+      "route_status": 404,
+      "calls": [
+        {
+          "after_delete": false,
+          "phase": "translation",
+          "ids": [
+            "p0000",
+            "p0001",
+            "p0002",
+            "p0003",
+            "p0004",
+            "p0005",
+            "p0006",
+            "p0007",
+            "p0008",
+            "p0009",
+            "p0010",
+            "p0011",
+            "p0012",
+            "p0013",
+            "p0014",
+            "p0015",
+            "p0016",
+            "p0017",
+            "p0018",
+            "p0019"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "translation",
+          "ids": [
+            "p0000",
+            "p0001",
+            "p0002",
+            "p0003",
+            "p0004",
+            "p0005",
+            "p0006",
+            "p0007",
+            "p0008",
+            "p0009",
+            "p0010",
+            "p0011",
+            "p0012",
+            "p0013",
+            "p0014",
+            "p0015",
+            "p0016",
+            "p0017",
+            "p0018",
+            "p0019"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "review",
+          "ids": [
+            "p0000",
+            "p0001",
+            "p0002",
+            "p0003",
+            "p0004",
+            "p0005",
+            "p0006",
+            "p0007",
+            "p0008",
+            "p0009",
+            "p0010",
+            "p0011",
+            "p0012",
+            "p0013",
+            "p0014",
+            "p0015",
+            "p0016",
+            "p0017",
+            "p0018",
+            "p0019"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "translation",
+          "ids": [
+            "p0020"
+          ]
+        },
+        {
+          "after_delete": true,
+          "phase": "review",
+          "ids": [
+            "p0020"
+          ]
+        }
+      ],
+      "requests_after_delete": 4,
+      "directory_recreated": false
+    }
+  ],
+  "segmentation_delete": [
+    {
+      "first_http_status": 200,
+      "route_status": 404,
+      "calls": [
+        {
+          "after_delete": false,
+          "request_bytes": 19608
+        },
+        {
+          "after_delete": true,
+          "request_bytes": 19628
+        }
+      ],
+      "requests_after_delete": 1,
+      "directory_recreated": false
+    },
+    {
+      "first_http_status": 400,
+      "route_status": 404,
+      "calls": [
+        {
+          "after_delete": false,
+          "request_bytes": 19608
+        },
+        {
+          "after_delete": true,
+          "request_bytes": 19577
+        },
+        {
+          "after_delete": true,
+          "request_bytes": 19628
+        }
+      ],
+      "requests_after_delete": 2,
+      "directory_recreated": false
+    },
+    {
+      "first_http_status": 503,
+      "route_status": 404,
+      "calls": [
+        {
+          "after_delete": false,
+          "request_bytes": 19608
+        },
+        {
+          "after_delete": true,
+          "request_bytes": 19608
+        },
+        {
+          "after_delete": true,
+          "request_bytes": 19628
+        }
+      ],
+      "requests_after_delete": 2,
+      "directory_recreated": false
+    }
+  ],
+  "export_overlap": {
+    "md": {
+      "same_shared_path": true,
+      "translation_in_first_prepared_file": false,
+      "translation_in_first_delivered_body": true,
+      "delivered_sha256": "5b71f52c17d5b34013880dd44cac960da6bc6ae956a955951a7872be39101898"
+    },
+    "docx": {
+      "same_shared_path": true,
+      "translation_in_first_prepared_file": false,
+      "translation_in_first_delivered_body": true,
+      "delivered_sha256": "aa67ea086c8b1ae6a8ae68a91a7ec9c2f4c04fa215e4001ee9ea5027a1c37af6"
+    }
+  },
+  "resegment_provenance": {
+    "saved_manual_edit": {
+      "before_text": "We discuss dynamics, dynamics today.",
+      "before_raw_text": "Original ASR recording text.",
+      "before_manual_edited": true,
+      "after_text": "We discuss dynamics today.",
+      "after_raw_text": "We discuss dynamics, dynamics today.",
+      "after_manual_edited": false,
+      "raw_segments_unchanged": true
+    },
+    "legacy_without_asr": {
+      "raw_text_before": null,
+      "raw_text_after": "Historical edited text.",
+      "raw_segments_after": []
+    }
+  },
+  "segmentation_boundaries": {
+    "fallback_paragraph_count": 1,
+    "fallback_sentences": [
+      26
+    ],
+    "semantic_breaks": [
+      10,
+      20,
+      30,
+      40
+    ],
+    "breaks_after_mid_sentence_fragments": [
+      10,
+      20,
+      30,
+      40
+    ],
+    "semantic_first_paragraph_tail": "n we finished item 2. Then we finished item 3. Then we finished item 4. Then we.",
+    "source_sentence_ends": 25
+  }
+}

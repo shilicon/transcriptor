@@ -396,6 +396,82 @@ REVIEW-3 指出响应返回顺序不能代表服务器快照新旧，以及有�
 
 - 损坏任务不会自动修复；用户可查看错误并显式删除，或从备份恢复。没有自动隔离/重命名机制，避免静默移动用户数据。
 
+## REVIEW-4 补修：R02 / R05（2026-11-27）
+
+本轮只重新验收 REVIEW-4 的 R02（A05 Web 章节显示）和 R05（A08 章节写入时间范围），不据此宣称整个项目审计通过。YouTube 下载与字幕功能仍排除在专项审计之外。验证使用合成任务、最小 Web DOM、模拟网络和临时目录；没有读取真实任务/密钥、调用付费服务、下载模型、运行 `build_app.sh`、替换已安装 App、提交或推送。
+
+### R02 / A05：正文编辑期间章节区域不更新
+
+#### 根因
+
+- `refreshJobState()` 在采用新任务状态后只在 `!state.editing` 时调用 `renderJob()`。正文处于编辑状态时，章节等非正文区域也一起被跳过。
+- 正文保存请求发现 mutation/snapshot 已过期时，刷新后直接 `return`，没有根据当前保存请求和草稿版本结束本次保存。
+- 旧保存响应的章节可能过期，不能整体采用；但刷新成功后应结束已完成且没有新草稿的编辑，刷新失败时也不应丢掉已保存正文。
+
+#### 修改
+
+- `renderJob(job, { preserveDrafts: true })` 在编辑期间只更新章节、头部和导出等区域，跳过正文和说话人输入重绘，避免覆盖草稿。
+- `refreshJobState()` 无论是否处于编辑状态都更新章节区域，并返回刷新是否成功。
+- `saveTranscript()` 在过期响应路径中根据 `saveRequest` 和 `draftVersion` 判断：
+  - 没有新草稿：结束编辑，采用最新刷新状态确认保存；
+  - 出现新草稿：保留草稿并更新章节，不强制退出编辑；
+  - 刷新失败：只把本次已保存的 paragraphs 合并到最新已知状态，不用旧响应的章节覆盖界面。
+- 正常保存响应期间出现新草稿时，同样重绘非正文区域并保留草稿。
+
+#### 实际验证
+
+- 新增 `tests/web_chapter_visibility_probe.js`，使用实际 `app.js` 的 `saveTranscript`、`runAutoChapters`、`refreshJobState`、`renderJob`、`renderChapters`，只替换网络和最小 DOM，断言实际 `.chapter-row`。
+- 结果：
+  - 章节先响应、正文后响应：中途 `editing=true`、`state_chapters=1`、实际章节行 `1`，最终 `editing=false`、章节行 `1`、正文为 `newer saved text`。
+  - 正文先响应、章节后响应：最终内部状态和实际章节行均为 `1`，正文为保存文本。
+  - 保存期间产生新草稿：`editing=true`，草稿保留为 `newer unsaved draft`，实际章节行仍为 `1`。
+  - 正常保存期间产生新草稿：保留草稿，更新章节 DOM。
+  - 刷新失败：草稿保留、章节不倒退；再次刷新后章节行恢复为 `1`，草稿仍在。
+- `node tests/web_state_probe.js` 继续通过；REVIEW-4 的独立探针 `audit/2026-11-11/review4_web_probe.js` 重跑后，`chapter_response_before_save` 的中途和最终 `rendered_chapter_rows` 都为 `1`，不再复现旧的 `state_chapters=1 / rendered_chapter_rows=0`。
+- `node --check app/static/app.js` 通过。
+
+#### 剩余限制
+
+- 这是最小 DOM 的状态回归，不是完整浏览器视觉测试。
+- 刷新会按服务器最新章节重绘章节编辑器；如果用户在章节编辑器里同时有未保存的手工章节草稿，当前没有单独的章节草稿合并策略。本轮验收覆盖的是正文草稿与自动分章响应。
+
+### R05 / A08：章节写入接受越界时间
+
+#### 根因
+
+- `update_chapters()` 只对输入调用 `parse_ts()`，没有应用 `load_job()` 使用的 0–30 天有限值范围。
+- 越界章节仍被写入，并在写入后生成导出；下一次读取才因 422 失败，健康任务被写成损坏任务。
+
+#### 修改
+
+- 在 `app/utils.py` 暴露与读取校验一致的 `valid_time()`，要求有限数且 `0 <= value <= MAX_TIME_SECONDS`。
+- `update_chapters()` 在解析后、修改 `job` 和调用导出前校验：
+  - 负数、无法解析的时间字符串、`NaN/Infinity`、超过上界的数字或 `"43200:01"` 等输入返回明确 `HTTP 400`；
+  - 只有通过校验的章节才进入排序和 `_write_exports_in_place()`。
+- 保留既有读取侧的损坏文件隔离；没有把限制只放在 `load_job()` 或 `save_job()`。
+
+#### 实际验证
+
+- 新增 `ChapterWriteContractTests`，通过真实 FastAPI `TestClient` 和隔离任务目录覆盖：
+  - 正常值 `10.5`：200；
+  - 恰好上界 `2592000` 和 `"43200:00"`：200，详情 200；
+  - 越界数字 `2592001`、越界字符串 `"43200:01"`、极大有限值 `1e20`：400；
+  - 负数、负时间字符串、无法解析字符串：400。
+- 对每个无效请求断言：
+  - 保存响应为 400，且详情接口仍为 200；
+  - 列表摘要 `corrupt=false`；
+  - `job.json` 与全部已有导出文件 SHA-256 集合完全不变。
+- 使用 REVIEW-4 的独立探针 `review4_time_probe.py`（临时输出目录，不覆盖历史证据）重跑：
+  - 上界保存 `200`，详情 `200`；
+  - 数字越界、`"43200:01"`、`1e20` 均为 `400`，详情 `200`，`job_and_exports_unchanged=true`，列表 `corrupt=false`；
+  - 读取合同仍为 10 个正常/上界样例通过、25 个无效样例隔离。
+- 既有损坏文件隔离测试和 `FormatSafetyProbe` 继续通过；Python 套件当前 `108` 个测试全部通过；原生探针 `PASS`；隔离 `swift build -c debug --scratch-path <temp>` 成功，未运行 `build_app.sh`。
+
+#### 剩余限制
+
+- 章节写入仍有既有 `chapters[:30]` 截断行为；这不是时间范围问题，本轮未改变。
+- 未做真实浏览器输入和真实 30 天录音；验证使用 API 级合成任务。
+
 ## 文件与兼容性
 
 - 新增：`app/security.py`、`tests/test_formatting.py`、`tests/test_jobs.py`、`tests/test_security.py`、`tests/support.py`、`tests/native/AppModelRaceProbe.swift`、`tests/run_native_probes.sh`。
@@ -409,3 +485,7 @@ REVIEW-3 指出响应返回顺序不能代表服务器快照新旧，以及有�
 - 未做浏览器实际跨站攻击演示；使用 TestClient 验证 Host / Origin / 认证边界。
 - 未做多进程后端并发支持；当前仍是单机单进程队列。
 - 旧任务无法恢复真正的原始 ASR 文本；新任务才保存 `raw_segments` / `raw_text`。
+
+## 后续复核（F01 / F02 / F03）
+
+在 REVIEW-4 的 R02/R05 补修之后，独立复核又发现章节草稿、姓名草稿和章节时间字符串格式问题。对应修复、回归与新的证据记录见 [REMEDIATION-F01-F03.md](/Users/skmacair/work/transcriptor/audit/2026-11-27/review-r02-r05/REMEDIATION-F01-F03.md)。此前 R02 中“章节编辑器没有独立草稿合并策略”的限制已由该轮补修解决。

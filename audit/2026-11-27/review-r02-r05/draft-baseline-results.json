@@ -1,0 +1,16 @@
+{
+  "source": "HEAD before remediation",
+  "chapter_draft": {
+    "chapter_before": "UNSAVED chapter title",
+    "chapter_after": "UNSAVED chapter title",
+    "transcript_after": "unsaved transcript",
+    "editing": true
+  },
+  "speaker_draft": {
+    "speaker_during_refresh": "UNSAVED speaker name",
+    "speaker_after_save": "UNSAVED speaker name",
+    "editing": true,
+    "chapters": 0
+  },
+  "failed_refresh_saved_body": null
+}

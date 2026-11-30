@@ -1,0 +1,72 @@
+{
+  "chapter_response_before_save": {
+    "afterChapter": {
+      "editing": true,
+      "state_text": "newer saved text",
+      "state_chapters": 1,
+      "rendered_chapters": 1,
+      "rendered_text": "newer saved text",
+      "draft_text": "newer saved text"
+    },
+    "final": {
+      "editing": false,
+      "state_text": "newer saved text",
+      "state_chapters": 1,
+      "rendered_chapters": 1,
+      "rendered_text": "newer saved text",
+      "draft_text": "newer saved text"
+    }
+  },
+  "save_response_before_chapter": {
+    "afterSave": {
+      "editing": false,
+      "state_text": "newer saved text",
+      "state_chapters": 0,
+      "rendered_chapters": 0,
+      "rendered_text": "newer saved text",
+      "draft_text": "newer saved text"
+    },
+    "final": {
+      "editing": false,
+      "state_text": "newer saved text",
+      "state_chapters": 1,
+      "rendered_chapters": 1,
+      "rendered_text": "newer saved text",
+      "draft_text": "newer saved text"
+    }
+  },
+  "new_draft_during_save": {
+    "editing": true,
+    "state_text": "saved text",
+    "state_chapters": 1,
+    "rendered_chapters": 1,
+    "rendered_text": "newer unsaved draft",
+    "draft_text": "newer unsaved draft"
+  },
+  "new_draft_on_normal_save": {
+    "editing": true,
+    "state_text": "saved text",
+    "state_chapters": 1,
+    "rendered_chapters": 1,
+    "rendered_text": "newer unsaved draft",
+    "draft_text": "newer unsaved draft"
+  },
+  "refresh_failure_recovery": {
+    "afterFailure": {
+      "editing": true,
+      "state_text": "original text",
+      "state_chapters": 0,
+      "rendered_chapters": 0,
+      "rendered_text": "unsaved during refresh",
+      "draft_text": "unsaved during refresh"
+    },
+    "afterRecovery": {
+      "editing": true,
+      "state_text": "saved text",
+      "state_chapters": 1,
+      "rendered_chapters": 1,
+      "rendered_text": "unsaved during refresh",
+      "draft_text": "unsaved during refresh"
+    }
+  }
+}

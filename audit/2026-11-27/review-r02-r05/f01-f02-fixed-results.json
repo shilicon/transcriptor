@@ -1,0 +1,109 @@
+{
+  "chapter_response_before_save": {
+    "afterChapter": {
+      "editing": true,
+      "state_text": "newer saved text",
+      "state_chapters": 1,
+      "rendered_chapters": 1,
+      "rendered_text": "newer saved text",
+      "draft_text": "newer saved text"
+    },
+    "final": {
+      "editing": false,
+      "state_text": "newer saved text",
+      "state_chapters": 1,
+      "rendered_chapters": 1,
+      "rendered_text": "newer saved text",
+      "draft_text": "newer saved text"
+    }
+  },
+  "save_response_before_chapter": {
+    "afterSave": {
+      "editing": false,
+      "state_text": "newer saved text",
+      "state_chapters": 0,
+      "rendered_chapters": 0,
+      "rendered_text": "newer saved text",
+      "draft_text": "newer saved text"
+    },
+    "final": {
+      "editing": false,
+      "state_text": "newer saved text",
+      "state_chapters": 1,
+      "rendered_chapters": 1,
+      "rendered_text": "newer saved text",
+      "draft_text": "newer saved text"
+    }
+  },
+  "new_draft_during_save": {
+    "editing": true,
+    "state_text": "saved text",
+    "state_chapters": 1,
+    "rendered_chapters": 1,
+    "rendered_text": "newer unsaved draft",
+    "draft_text": "newer unsaved draft"
+  },
+  "new_draft_on_normal_save": {
+    "editing": true,
+    "state_text": "saved text",
+    "state_chapters": 1,
+    "rendered_chapters": 1,
+    "rendered_text": "newer unsaved draft",
+    "draft_text": "newer unsaved draft"
+  },
+  "chapter_draft_survives_refresh": {
+    "unchanged_refresh_title": "UNSAVED chapter title",
+    "conflict_toast": [
+      "服务器章节已更新；当前未保存的章节编辑已保留，请确认后保存。"
+    ],
+    "no_draft_title": "Latest server chapter"
+  },
+  "chapter_operations_survive_refresh": {
+    "after_add": [
+      "Saved chapter",
+      "Added draft"
+    ],
+    "after_modify_and_delete": [
+      "Edited draft"
+    ],
+    "after_delete_all": []
+  },
+  "speaker_draft_chapter_first": {
+    "speaker_during_refresh": "UNSAVED speaker name",
+    "speaker_after_save": "UNSAVED speaker name"
+  },
+  "speaker_draft_save_first": {
+    "speaker_after_save": "UNSAVED speaker name"
+  },
+  "speaker_draft_refresh_failure": {
+    "speaker_after_failure": "UNSAVED speaker name",
+    "speaker_after_recovery": "UNSAVED speaker name",
+    "server_name": "Server name"
+  },
+  "speaker_save_response_keeps_new_input": {
+    "input_after_response": "Newer unsaved name",
+    "state_name": "Submitted name"
+  },
+  "speaker_without_draft_shows_latest": {
+    "speaker_value": "Server name",
+    "body_draft": "body draft"
+  },
+  "refresh_failure_recovery": {
+    "afterFailure": {
+      "editing": true,
+      "state_text": "original text",
+      "state_chapters": 0,
+      "rendered_chapters": 0,
+      "rendered_text": "unsaved during refresh",
+      "draft_text": "unsaved during refresh"
+    },
+    "afterRecovery": {
+      "editing": true,
+      "state_text": "saved text",
+      "state_chapters": 1,
+      "rendered_chapters": 1,
+      "rendered_text": "unsaved during refresh",
+      "draft_text": "unsaved during refresh"
+    }
+  }
+}

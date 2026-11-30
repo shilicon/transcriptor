@@ -1,0 +1,20 @@
+{
+  "source": "working tree remediation",
+  "chapter_draft": {
+    "chapter_before": "UNSAVED chapter title",
+    "chapter_after": "Saved chapter",
+    "transcript_after": "unsaved transcript",
+    "editing": true
+  },
+  "speaker_draft": {
+    "speaker_during_refresh": "UNSAVED speaker name",
+    "speaker_after_save": "Synthetic",
+    "editing": false,
+    "chapters": 1
+  },
+  "failed_refresh_saved_body": {
+    "editing": false,
+    "text": "saved transcript",
+    "chapters": 1
+  }
+}

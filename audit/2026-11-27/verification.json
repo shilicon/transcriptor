@@ -1,0 +1,28 @@
+{
+  "date": "2026-11-27",
+  "head": "e311e86bd26527d4d9aa9b4c15ba02df62b25841",
+  "head_unchanged": true,
+  "protected_file_count": 57,
+  "source_hash_changes": [],
+  "tracked_files_changed": [],
+  "git_status": [
+    "?? audit/2026-11-27/"
+  ],
+  "checks": {
+    "javascript_syntax": {
+      "exit_code": 0,
+      "output": ""
+    },
+    "git_diff_check": {
+      "exit_code": 0,
+      "output": ""
+    },
+    "git_cached_diff_check": {
+      "exit_code": 0,
+      "output": ""
+    }
+  },
+  "report_links_valid": true,
+  "findings_count": 8,
+  "audit_files_only": true
+}

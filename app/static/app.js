@@ -18,6 +18,12 @@ const state = {
   mutationVersion: 0,
   refreshRequest: 0,
   snapshotVersion: 0,
+  speakerBaselineKey: null,
+  speakerServerKey: null,
+  speakerConflictKey: null,
+  chapterBaselineKey: null,
+  chapterServerKey: null,
+  chapterConflictKey: null,
 };
 
 const LLM_ENDPOINT_KEY = "transcriptor.llm.endpoint";
@@ -230,6 +236,12 @@ async function selectJob(id) {
   state.refreshRequest += 1;
   state.snapshotVersion += 1;
   state.job = null;
+  state.speakerBaselineKey = null;
+  state.speakerServerKey = null;
+  state.speakerConflictKey = null;
+  state.chapterBaselineKey = null;
+  state.chapterServerKey = null;
+  state.chapterConflictKey = null;
   resetChapterButtons();
   try {
     const job = await api(`/api/jobs/${encodeURIComponent(id)}`);
@@ -301,7 +313,7 @@ function resetChapterButtons() {
 }
 
 async function refreshJobState(jobId) {
-  if (state.selectedJobId !== jobId) return;
+  if (state.selectedJobId !== jobId) return false;
   const version = state.mutationVersion;
   const snapshotVersion = state.snapshotVersion;
   const request = ++state.refreshRequest;
@@ -313,12 +325,14 @@ async function refreshJobState(jobId) {
       version !== state.mutationVersion ||
       snapshotVersion !== state.snapshotVersion
     ) {
-      return;
+      return false;
     }
     adoptJobState(job);
-    if (!state.editing) renderJob(job);
+    renderJob(job);
+    return true;
   } catch (error) {
     if (state.selectedJobId === jobId) console.warn(error);
+    return false;
   }
 }
 
@@ -327,7 +341,7 @@ function adoptJobState(job) {
   state.snapshotVersion += 1;
 }
 
-function renderJob(job) {
+function renderJob(job, options = {}) {
   $("#empty-state").classList.add("hidden");
   $("#job-view").classList.remove("hidden");
 
@@ -366,14 +380,38 @@ function renderJob(job) {
     $("#dl-docx").href = `/api/jobs/${encodeURIComponent(job.id)}/export.docx`;
     $("#dl-srt").href = `/api/jobs/${encodeURIComponent(job.id)}/export.srt`;
     $("#dl-vtt").href = `/api/jobs/${encodeURIComponent(job.id)}/export.vtt`;
-    renderSpeakers(job);
-    setEditingUI();
+    renderSpeakers(job, { force: options.forceSpeakers === true });
     if (!state.editing) renderTranscript(job);
-    renderChapters(job);
+    setEditingUI();
+    renderChapters(job, { force: options.forceChapters === true });
   }
 }
 
-function renderSpeakers(job) {
+function speakerEditorKey() {
+  return JSON.stringify(
+    $$("#speaker-inputs input[data-speaker-id]").map((input) => [
+      input.dataset.speakerId,
+      input.value,
+    ])
+  );
+}
+
+function speakerServerKey(job) {
+  return JSON.stringify(
+    (job.speakers || []).map((speaker) => [speaker.id, speaker.name || ""])
+  );
+}
+
+function renderSpeakers(job, options = {}) {
+  const serverKey = speakerServerKey(job);
+  const draftKey = speakerEditorKey();
+  const dirty = state.speakerBaselineKey !== null
+    && draftKey !== state.speakerBaselineKey;
+  if (dirty && options.force !== true) {
+    state.speakerServerKey = serverKey;
+    return;
+  }
+
   const container = $("#speaker-inputs");
   container.replaceChildren();
   const speakers = job.speakers || [];
@@ -382,23 +420,26 @@ function renderSpeakers(job) {
     p.className = "muted";
     p.textContent = "没有识别到说话人。";
     container.append(p);
-    return;
+  } else {
+    for (const speaker of speakers) {
+      const wrapper = document.createElement("div");
+      wrapper.className = "speaker-field";
+      const label = document.createElement("label");
+      const dot = document.createElement("span");
+      dot.className = "speaker-dot";
+      dot.style.background = speaker.color || "#0f766e";
+      label.append(dot, document.createTextNode(speaker.id));
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = speaker.name || "";
+      input.dataset.speakerId = speaker.id;
+      wrapper.append(label, input);
+      container.append(wrapper);
+    }
   }
-  for (const speaker of speakers) {
-    const wrapper = document.createElement("div");
-    wrapper.className = "speaker-field";
-    const label = document.createElement("label");
-    const dot = document.createElement("span");
-    dot.className = "speaker-dot";
-    dot.style.background = speaker.color || "#0f766e";
-    label.append(dot, document.createTextNode(speaker.id));
-    const input = document.createElement("input");
-    input.type = "text";
-    input.value = speaker.name || "";
-    input.dataset.speakerId = speaker.id;
-    wrapper.append(label, input);
-    container.append(wrapper);
-  }
+  state.speakerBaselineKey = speakerEditorKey();
+  state.speakerServerKey = serverKey;
+  state.speakerConflictKey = null;
 }
 
 function buildBlocks(job) {
@@ -536,7 +577,29 @@ async function saveTranscript() {
       return;
     }
     if (mutation !== state.mutationVersion || snapshotVersion !== state.snapshotVersion) {
-      await refreshJobState(jobId);
+      const refreshed = await refreshJobState(jobId);
+      if (
+        state.selectedJobId !== jobId ||
+        !state.job ||
+        state.job.id !== jobId ||
+        saveRequest !== state.saveRequest
+      ) {
+        return;
+      }
+      if (draftVersionAtStart !== state.draftVersion) {
+        toast("已保存提交时的文本；当前还有未保存草稿");
+        return;
+      }
+      if (!refreshed) {
+        // The refresh failed, so the save response may still have stale
+        // chapters.  Keep the latest known chapters and merge only the
+        // paragraphs that this completed save request produced.
+        adoptJobState({ ...state.job, paragraphs: job.paragraphs });
+      }
+      state.editing = false;
+      setEditingUI();
+      renderJob(state.job);
+      toast("逐字稿已保存");
       return;
     }
     adoptJobState(job);
@@ -546,6 +609,7 @@ async function saveTranscript() {
       renderJob(job);
       toast("逐字稿已保存");
     } else {
+      renderJob(job);
       toast("已保存提交时的文本；当前还有未保存草稿");
     }
   } catch (error) {
@@ -600,17 +664,62 @@ function renumberChapterRows() {
   });
 }
 
-function renderChapters(job) {
+function chapterEditorKey() {
+  return JSON.stringify(
+    chapterRows().map((row) => [row.start, row.title])
+  );
+}
+
+function chapterSnapshotKey(job) {
+  const chapters = [...(job.chapters || [])].sort(
+    (a, b) => Number(a.start) - Number(b.start)
+  );
+  return JSON.stringify(
+    chapters.map((chapter) => [Number(chapter.start) || 0, chapter.title || ""])
+  );
+}
+
+function renderChapterRows(chapters) {
   const container = $("#chapter-editor");
   container.replaceChildren();
-  const chapters = [...(job.chapters || [])].sort((a, b) => Number(a.start) - Number(b.start));
-  chapters.forEach((chapter, index) => container.append(makeChapterRow(chapter, index)));
+  chapters.forEach((chapter, index) => {
+    container.append(makeChapterRow(chapter, index));
+  });
   if (!chapters.length) {
     const p = document.createElement("p");
     p.className = "muted";
     p.textContent = "还没有章节。可以添加章节，或使用上面的自动分章。";
     container.append(p);
   }
+}
+
+function renderChapters(job, options = {}) {
+  const chapters = [...(job.chapters || [])].sort(
+    (a, b) => Number(a.start) - Number(b.start)
+  );
+  const snapshotKey = chapterSnapshotKey(job);
+  const editorKey = chapterEditorKey();
+  const dirty = state.chapterBaselineKey !== null
+    && editorKey !== state.chapterBaselineKey;
+  if (dirty && options.force !== true) {
+    if (state.chapterServerKey !== null && state.chapterServerKey !== snapshotKey) {
+      if (state.chapterConflictKey !== snapshotKey) {
+        toast(
+          "服务器章节已更新；当前未保存的章节编辑已保留，请确认后保存。",
+          "error"
+        );
+        state.chapterConflictKey = snapshotKey;
+      }
+      state.chapterServerKey = snapshotKey;
+    } else if (state.chapterServerKey === null) {
+      state.chapterServerKey = snapshotKey;
+    }
+    return;
+  }
+  renderChapterRows(chapters);
+  state.chapterBaselineKey = chapterEditorKey();
+  state.chapterServerKey = snapshotKey;
+  state.chapterConflictKey = null;
 }
 
 async function saveSpeakers() {
@@ -620,6 +729,7 @@ async function saveSpeakers() {
   const request = ++state.speakerSaveRequest;
   const mutation = ++state.mutationVersion;
   const snapshotVersion = state.snapshotVersion;
+  const draftKeyAtStart = speakerEditorKey();
   const speakers = $$("#speaker-inputs input[data-speaker-id]").map((input) => ({
     id: input.dataset.speakerId,
     name: input.value.trim(),
@@ -635,12 +745,34 @@ async function saveSpeakers() {
       return;
     }
     if (mutation !== state.mutationVersion || snapshotVersion !== state.snapshotVersion) {
-      await refreshJobState(jobId);
+      const refreshed = await refreshJobState(jobId);
+      if (
+        state.selectedJobId !== jobId ||
+        !state.job ||
+        state.job.id !== jobId ||
+        request !== state.speakerSaveRequest
+      ) {
+        return;
+      }
+      if (speakerEditorKey() !== draftKeyAtStart) {
+        toast("已保存提交时的姓名；当前还有未保存姓名草稿");
+        return;
+      }
+      if (!refreshed) {
+        adoptJobState({ ...state.job, speakers: job.speakers });
+      }
+      renderJob(state.job, { forceSpeakers: true });
+      toast("说话人姓名已保存");
       return;
     }
     adoptJobState(job);
-    renderJob(job);
-    toast("说话人姓名已保存");
+    if (speakerEditorKey() === draftKeyAtStart) {
+      renderJob(job, { forceSpeakers: true });
+      toast("说话人姓名已保存");
+    } else {
+      renderJob(job);
+      toast("已保存提交时的姓名；当前还有未保存姓名草稿");
+    }
   } catch (error) {
     if (state.job && state.job.id === jobId) toast(error.message, "error");
   }
@@ -653,6 +785,7 @@ async function saveChapters() {
   const request = ++state.chapterSaveRequest;
   const mutation = ++state.mutationVersion;
   const snapshotVersion = state.snapshotVersion;
+  const draftKeyAtStart = chapterEditorKey();
   const chapters = chapterRows();
   try {
     const job = await api(`/api/jobs/${encodeURIComponent(jobId)}/chapters`, {
@@ -665,12 +798,34 @@ async function saveChapters() {
       return;
     }
     if (mutation !== state.mutationVersion || snapshotVersion !== state.snapshotVersion) {
-      await refreshJobState(jobId);
+      const refreshed = await refreshJobState(jobId);
+      if (
+        state.selectedJobId !== jobId ||
+        !state.job ||
+        state.job.id !== jobId ||
+        request !== state.chapterSaveRequest
+      ) {
+        return;
+      }
+      if (chapterEditorKey() !== draftKeyAtStart) {
+        toast("已保存提交时的章节；当前还有未保存章节草稿");
+        return;
+      }
+      if (!refreshed) {
+        adoptJobState({ ...state.job, chapters: job.chapters });
+      }
+      renderJob(state.job, { forceChapters: true });
+      toast("章节已保存");
       return;
     }
     adoptJobState(job);
-    renderJob(job);
-    toast("章节已保存");
+    if (chapterEditorKey() === draftKeyAtStart) {
+      renderJob(job, { forceChapters: true });
+      toast("章节已保存");
+    } else {
+      renderJob(job);
+      toast("已保存提交时的章节；当前还有未保存章节草稿");
+    }
   } catch (error) {
     if (state.job && state.job.id === jobId) toast(error.message, "error");
   }
@@ -787,6 +942,12 @@ async function deleteCurrentJob() {
       state.selectedJobId = null;
       state.jobRequest += 1;
       state.chapterRequest += 1;
+      state.speakerBaselineKey = null;
+      state.speakerServerKey = null;
+      state.speakerConflictKey = null;
+      state.chapterBaselineKey = null;
+      state.chapterServerKey = null;
+      state.chapterConflictKey = null;
       resetChapterButtons();
       $("#job-view").classList.add("hidden");
       $("#empty-state").classList.remove("hidden");

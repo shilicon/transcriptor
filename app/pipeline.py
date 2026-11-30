@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import os
+import sys
 import traceback
 from pathlib import Path
 from typing import Any
@@ -221,7 +222,10 @@ def run_pipeline(job_id: str) -> None:
             except SegmentationError as exc:
                 # Semantic segmentation is an enhancement; never fail the
                 # whole transcription because the model is unavailable.
-                print(f"[transcriptor] AI 语义分段回退：{exc}")
+                print(
+                    f"[transcriptor] AI 语义分段回退：{exc}",
+                    file=sys.stderr,
+                )
         _update(job, "正在整理逐字稿", 84)
         paragraph_speaker_indices = [
             int(segment["speaker_id"][1:]) - 1

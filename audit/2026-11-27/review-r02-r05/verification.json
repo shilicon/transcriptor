@@ -1,0 +1,23 @@
+{
+  "date": "2026-11-27",
+  "head": "e311e86bd26527d4d9aa9b4c15ba02df62b25841",
+  "head_unchanged": true,
+  "baseline_files_checked": 196,
+  "earlier_audit_files_checked": 43,
+  "baseline_hash_changes": [],
+  "initial_git_status_preserved": true,
+  "checks": {
+    "javascript_syntax": {
+      "exit_code": 0,
+      "output": ""
+    },
+    "git_diff_check": {
+      "exit_code": 0,
+      "output": ""
+    }
+  },
+  "report_links_valid": true,
+  "python_tests": 108,
+  "swift_isolated_build": "passed",
+  "audit_only": true
+}

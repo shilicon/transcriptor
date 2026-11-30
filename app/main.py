@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import copy
+import math
 import os
+import re
 import shutil
 import threading
 import time
@@ -32,6 +34,7 @@ from .config import (
     DEFAULT_LLM_MODEL,
     DEFAULT_WHISPER_MODEL,
     JOBS_DIR,
+    MAX_TIME_SECONDS,
     MAX_UPLOAD_BYTES,
     WHISPER_MODELS,
 )
@@ -57,9 +60,9 @@ from .utils import (
     is_job_deleted,
     mutate_job,
     now_iso,
-    parse_ts,
     save_job,
     slugify,
+    valid_time,
 )
 
 executor = ThreadPoolExecutor(max_workers=1)
@@ -349,6 +352,53 @@ def _mutate_or_http(job_id: str, mutator) -> dict[str, Any]:
 def _require_done(job: dict[str, Any]) -> None:
     if job.get("status") != "done":
         raise HTTPException(status_code=409, detail="任务还未完成。")
+
+
+_CHAPTER_TIME_COMPONENT = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _parse_chapter_time(value: Any) -> float | None:
+    """Strict chapter-write parser; never clamps invalid input to zero."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return float(value)
+        except (OverflowError, ValueError, TypeError):
+            return None
+    if not isinstance(value, str):
+        return None
+
+    text = value.strip()
+    if not text:
+        return None
+    if _CHAPTER_TIME_COMPONENT.fullmatch(text):
+        try:
+            return float(text)
+        except (OverflowError, ValueError, TypeError):
+            return None
+
+    parts = text.split(":")
+    if len(parts) not in (2, 3):
+        return None
+    numbers: list[float] = []
+    for part in parts:
+        part = part.strip()
+        if not _CHAPTER_TIME_COMPONENT.fullmatch(part):
+            return None
+        try:
+            number = float(part)
+        except (OverflowError, ValueError, TypeError):
+            return None
+        if not math.isfinite(number):
+            return None
+        numbers.append(number)
+
+    if len(numbers) == 2:
+        total = numbers[0] * 60 + numbers[1]
+    else:
+        total = numbers[0] * 3600 + numbers[1] * 60 + numbers[2]
+    return total if math.isfinite(total) else None
 
 
 def _safe_upload_name(filename: str) -> tuple[str, str]:
@@ -647,10 +697,23 @@ def update_chapters(job_id: str, payload: ChaptersUpdate) -> dict[str, Any]:
         _require_done(job)
         chapters: list[dict[str, Any]] = []
         for item in payload.chapters[:30]:
-            start = parse_ts(item.start)
             title = item.title.strip()[:60]
-            if start is None or not title:
+            if not title:
                 continue
+            start = _parse_chapter_time(item.start)
+            if start is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="章节时间格式无效。",
+                )
+            if not valid_time(start):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "章节时间超出允许范围"
+                        f"（0–{MAX_TIME_SECONDS} 秒）。"
+                    ),
+                )
             chapters.append({"start": start, "title": title})
         chapters.sort(key=lambda chapter: chapter["start"])
         if chapters:

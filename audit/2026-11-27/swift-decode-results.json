@@ -1,0 +1,22 @@
+{
+  "accepted_summaries" : 3,
+  "details" : [
+    {
+      "detail_decode" : "accepted",
+      "id" : "healthy",
+      "summary_corrupt" : false
+    },
+    {
+      "detail_decode" : "rejected",
+      "error" : "DecodingError.typeMismatch: Expected value of type String. Path: resegmentWarning. Debug description: Expected to decode String but found a dictionary instead.",
+      "id" : "bad-resegment-warning",
+      "summary_corrupt" : false
+    },
+    {
+      "detail_decode" : "rejected",
+      "error" : "DecodingError.typeMismatch: Expected value of type String. Path: paragraphs[0].id. Debug description: Expected to decode String but found number instead.",
+      "id" : "bad-paragraph-id",
+      "summary_corrupt" : false
+    }
+  ]
+}

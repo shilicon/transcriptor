@@ -67,6 +67,11 @@ def _is_time(value: Any) -> bool:
     return _is_number(value) and 0 <= float(value) <= MAX_TIME_SECONDS
 
 
+def valid_time(value: Any) -> bool:
+    """Public form of the read/write time contract."""
+    return _is_time(value)
+
+
 def _optional_str(value: Any) -> bool:
     return value is None or isinstance(value, str)
 

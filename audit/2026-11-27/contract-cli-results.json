@@ -1,0 +1,29 @@
+{
+  "api_decode_fixtures": {
+    "healthy": {
+      "detail_status": 200,
+      "corrupt": false
+    },
+    "bad-resegment-warning": {
+      "detail_status": 200,
+      "corrupt": false
+    },
+    "bad-paragraph-id": {
+      "detail_status": 200,
+      "corrupt": false
+    }
+  },
+  "cli_json": {
+    "exit_code": 0,
+    "stdout_is_valid_json": false,
+    "stdout_first_line": "[transcriptor] AI 语义分段回退：synthetic offline failure",
+    "final_summary_status": "done",
+    "stderr": "",
+    "exports_created": [
+      "docx",
+      "md",
+      "srt",
+      "vtt"
+    ]
+  }
+}

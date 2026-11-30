@@ -1,0 +1,11 @@
+[transcriptor] skipping corrupt job broken-startup: 任务 broken-startup 的数据文件损坏：Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
+[transcriptor] skipping corrupt job bad-correction: 任务 bad-correction 的数据文件损坏：correction.enabled 不是布尔值
+[transcriptor] skipping corrupt job bad-stats: 任务 bad-stats 的数据文件损坏：stats 包含负数或非客户端整数
+[transcriptor] skipping corrupt job bad-created: 任务 bad-created 的数据文件损坏：created_at 不是字符串
+[transcriptor] skipping corrupt job bad-title: 任务 bad-title 的数据文件损坏：title 不是字符串
+[transcriptor] skipping corrupt job bad-progress: 任务 bad-progress 的数据文件损坏：progress 不是 0–100 的有限数字
+[transcriptor] skipping corrupt job bad-segment-time: 任务 bad-segment-time 的数据文件损坏：segments 中的时间戳超出 0–2592000 秒范围
+[transcriptor] skipping corrupt job bad-duration: 任务 bad-duration 的数据文件损坏：audio.duration 超出 0–2592000 秒范围
+[transcriptor] skipping corrupt job bad-chapter-time: 任务 bad-chapter-time 的数据文件损坏：章节 start 超出 0–2592000 秒范围
+[transcriptor] skipping corrupt job bad-paragraph-time: 任务 bad-paragraph-time 的数据文件损坏：段落 start 超出 0–2592000 秒范围
+[transcriptor] resegment fallback: 未配置 AI API Key，已使用规则分段。

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sys
 import tempfile
@@ -553,6 +554,109 @@ class ResegmentRouteTests(unittest.TestCase):
                     for paragraph in result["paragraphs"]
                 )
             )
+
+
+class ChapterWriteContractTests(unittest.TestCase):
+    @staticmethod
+    def _hashes(folder):
+        return {
+            str(path.relative_to(folder)): hashlib.sha256(
+                path.read_bytes()
+            ).hexdigest()
+            for path in folder.rglob("*")
+            if path.is_file()
+        }
+
+    def test_chapter_time_range_is_rejected_before_mutation(self):
+        cases = [
+            ("normal", 10.5, 200),
+            ("legacy-string", "01:30.5", 200),
+            ("max-number", float(MAX_TIME_SECONDS), 200),
+            ("max-string", "43200:00", 200),
+            ("above-number", float(MAX_TIME_SECONDS) + 1, 400),
+            ("above-string", "43200:01", 400),
+            ("huge", 1e20, 400),
+            ("negative", -1, 400),
+            ("negative-string", "-1:30", 400),
+            ("invalid-string", "not-a-time", 400),
+            ("fraction-nan", "00:nan", 400),
+            ("negative-second", "1:-90", 400),
+            ("negative-infinity", "0:-inf", 400),
+            ("infinity-second", "00:inf", 400),
+        ]
+        headers = {security.SESSION_HEADER: security.TOKEN}
+        for label, value, expected_status in cases:
+            with self.subTest(label=label), isolated_jobs_dir() as (_, jobs):
+                job_id = f"chapter-write-{label}"
+                save_job(make_job(job_id, "done"))
+                from app.exporters import write_exports
+
+                write_exports(load_job(job_id), job_dir(job_id))
+                with TestClient(
+                    main.app,
+                    base_url="http://127.0.0.1:8765",
+                    raise_server_exceptions=False,
+                ) as client:
+                    seed = client.put(
+                        f"/api/jobs/{job_id}/chapters",
+                        headers=headers,
+                        json={
+                            "chapters": [
+                                {"start": 0, "title": "Original"},
+                            ]
+                        },
+                    )
+                    self.assertEqual(seed.status_code, 200)
+                    before = self._hashes(jobs / job_id)
+
+                    response = client.put(
+                        f"/api/jobs/{job_id}/chapters",
+                        headers=headers,
+                        json={
+                            "chapters": [
+                                {"start": 0, "title": "Opening"},
+                                {"start": value, "title": "Outside time range"},
+                            ]
+                        },
+                    )
+                    self.assertEqual(
+                        response.status_code,
+                        expected_status,
+                        (label, response.text),
+                    )
+                    detail = client.get(
+                        f"/api/jobs/{job_id}",
+                        headers=headers,
+                    )
+                    self.assertEqual(detail.status_code, 200)
+                    listing = client.get("/api/jobs", headers=headers)
+                    self.assertEqual(listing.status_code, 200)
+                    summary = next(
+                        item for item in listing.json() if item["id"] == job_id
+                    )
+                    self.assertFalse(summary.get("corrupt"))
+
+                    if expected_status == 200:
+                        saved = load_job(job_id)
+                        expected_start = {
+                            "legacy-string": 90.5,
+                            "max-number": float(MAX_TIME_SECONDS),
+                            "max-string": float(MAX_TIME_SECONDS),
+                        }.get(label, value)
+                        self.assertEqual(
+                            saved["chapters"][-1]["start"],
+                            expected_start,
+                        )
+                    else:
+                        self.assertEqual(
+                            self._hashes(jobs / job_id),
+                            before,
+                            f"{label} changed job or exports",
+                        )
+                        self.assertIn(
+                            "章节时间",
+                            response.json()["detail"],
+                        )
 
 
 class ChapterConcurrencyTests(unittest.TestCase):
