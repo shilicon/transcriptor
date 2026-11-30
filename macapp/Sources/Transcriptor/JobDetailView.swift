@@ -20,9 +20,6 @@ private struct ExportProgressView: View {
             Text(info.message)
                 .font(.headline)
                 .multilineTextAlignment(.center)
-            Text("导出可能需要一些时间，请稍候。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
         .padding(28)
         .frame(width: 380)
@@ -37,7 +34,7 @@ private struct SubtitleExportWarningView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("AI 字幕分行或复审未完成", systemImage: "exclamationmark.triangle.fill")
+            Label("AI 字幕处理未全部完成", systemImage: "exclamationmark.triangle.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
             ScrollView {
@@ -196,7 +193,7 @@ struct JobDetailView: View {
                     }
                 }
             } else {
-                ExportProgressView(info: info)
+                ExportProgressView(info: exportProgress ?? info)
             }
         }
     }
@@ -629,15 +626,15 @@ struct JobDetailView: View {
         let apiKey = smartSubtitles
             ? KeychainStore.load(account: KeychainStore.deepSeekAccount)
             : nil
-        let progressMessage: String
-        if separateSubtitles {
-            progressMessage = "正在分批进行 AI 语义分行与复审，生成原文和译文字幕…"
-        } else if smartSubtitles {
-            progressMessage = "正在分批进行 AI 语义分行与复审…"
-        } else {
-            progressMessage = "正在生成 \(ext.uppercased()) 文件…"
+        let progress = ExportProgressInfo(message: smartSubtitles
+            ? SubtitleExportStage.preparing.message
+            : "正在生成 \(ext.uppercased()) 文件…")
+        exportProgress = progress
+        let onProgress: @MainActor (SubtitleExportStage) -> Void = { stage in
+            guard exportProgress?.id == progress.id,
+                  exportConfirmation.pending == nil else { return }
+            exportProgress?.message = stage.message
         }
-        exportProgress = ExportProgressInfo(message: progressMessage)
         Task {
             defer {
                 if exportConfirmation.pending == nil { exportProgress = nil }
@@ -649,9 +646,11 @@ struct JobDetailView: View {
                         format: ext,
                         translationLanguage: language,
                         smartSubtitles: true,
+                        removeFillers: destination.removeFillers,
                         maxWords: destination.maxWords,
                         maxChars: destination.maxChars,
-                        apiKey: apiKey
+                        apiKey: apiKey,
+                        onProgress: onProgress
                     )
                     let translationURL = translatedSubtitleURL(
                         for: destination.url,
@@ -674,9 +673,11 @@ struct JobDetailView: View {
                             ? language
                             : nil,
                         smartSubtitles: smartSubtitles,
+                        removeFillers: destination.removeFillers,
                         maxWords: smartSubtitles ? destination.maxWords : nil,
                         maxChars: smartSubtitles ? destination.maxChars : nil,
-                        apiKey: apiKey
+                        apiKey: apiKey,
+                        onProgress: smartSubtitles ? onProgress : nil
                     )
                     prepared = PreparedExport(
                         files: [.init(data: file.data, url: destination.url)],

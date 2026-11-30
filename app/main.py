@@ -48,6 +48,7 @@ from .pipeline import run_pipeline
 from .secrets import pop_job_secrets, set_job_secret
 from .segmentation import SegmentationError, semantic_paragraph_breaks
 from .subtitle_ai import smart_subtitle_lines
+from .subtitle_progress import get_stage, track_progress
 from .subtitles import (
     export_subtitle_lines,
     render_srt,
@@ -1024,10 +1025,12 @@ def _prepare_export(
     include_translation: bool = True,
     translation_language: str | None = None,
     smart_subtitles: bool = False,
+    remove_fillers: bool = False,
     max_words: int = 10,
     max_chars: int = 70,
     api_key: str = "",
     subtitle_report: dict[str, Any] | None = None,
+    export_id: uuid.UUID | None = None,
 ) -> tuple[dict[str, Any], Path]:
     if not 1 <= max_words <= 50:
         raise HTTPException(
@@ -1062,23 +1065,26 @@ def _prepare_export(
             export_job = copy.deepcopy(job)
             export_job["translations"] = {language: entry}
     subtitle_lines = None
-    if smart_subtitles and extension in {"srt", "vtt"}:
+    if (smart_subtitles or remove_fillers) and extension in {"srt", "vtt"}:
         settings = export_job.get("settings") or {}
-        subtitle_lines = smart_subtitle_lines(
-            export_job,
-            max_words=max_words,
-            max_chars=max_chars,
-            api_key=api_key,
-            report=subtitle_report,
-            base_url=(
-                settings.get("deepseek_base_url")
-                or DEFAULT_DEEPSEEK_BASE_URL
-            ),
-            model=(
-                settings.get("deepseek_model")
-                or DEFAULT_DEEPSEEK_MODEL
-            ),
-        )
+        with track_progress(job_id, export_id) as on_progress:
+            subtitle_lines = smart_subtitle_lines(
+                export_job,
+                remove_fillers=remove_fillers,
+                max_words=max_words,
+                max_chars=max_chars,
+                api_key=api_key,
+                report=subtitle_report,
+                on_progress=on_progress,
+                base_url=(
+                    settings.get("deepseek_base_url")
+                    or DEFAULT_DEEPSEEK_BASE_URL
+                ),
+                model=(
+                    settings.get("deepseek_model")
+                    or DEFAULT_DEEPSEEK_MODEL
+                ),
+            )
     # AI calls may take minutes. Release the job lock while working on the
     # snapshot, then reject a stale result instead of overwriting newer edits.
     with job_lock(job_id):
@@ -1132,18 +1138,28 @@ def export_docx(
     )
 
 
+@app.get("/api/jobs/{job_id}/subtitle-progress/{export_id}")
+async def subtitle_export_progress(job_id: str, export_id: uuid.UUID) -> JSONResponse:
+    return JSONResponse(
+        {"stage": get_stage(job_id, export_id)},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/api/jobs/{job_id}/export.srt")
 def export_srt(
     job_id: str,
     include_translation: bool = True,
     translation_language: str | None = None,
     smart_subtitles: bool = False,
+    remove_fillers: bool = False,
     max_words: int = 10,
     max_chars: int = 70,
     deepseek_api_key: str | None = Header(
         default=None,
         alias="X-Transcriptor-DeepSeek-Key",
     ),
+    export_id: uuid.UUID | None = Header(default=None, alias="X-Transcriptor-Export-ID"),
 ) -> FileResponse:
     report: dict[str, Any] = {}
     job, path = _prepare_export(
@@ -1152,10 +1168,12 @@ def export_srt(
         include_translation,
         translation_language,
         smart_subtitles=smart_subtitles,
+        remove_fillers=remove_fillers,
         max_words=max_words,
         max_chars=max_chars,
         api_key=deepseek_api_key or "",
         subtitle_report=report,
+        export_id=export_id,
     )
     filename = f"{slugify(job.get('title') or '访谈逐字稿')}.srt"
     return FileResponse(
@@ -1170,12 +1188,14 @@ def export_vtt(
     include_translation: bool = True,
     translation_language: str | None = None,
     smart_subtitles: bool = False,
+    remove_fillers: bool = False,
     max_words: int = 10,
     max_chars: int = 70,
     deepseek_api_key: str | None = Header(
         default=None,
         alias="X-Transcriptor-DeepSeek-Key",
     ),
+    export_id: uuid.UUID | None = Header(default=None, alias="X-Transcriptor-Export-ID"),
 ) -> FileResponse:
     report: dict[str, Any] = {}
     job, path = _prepare_export(
@@ -1184,10 +1204,12 @@ def export_vtt(
         include_translation,
         translation_language,
         smart_subtitles=smart_subtitles,
+        remove_fillers=remove_fillers,
         max_words=max_words,
         max_chars=max_chars,
         api_key=deepseek_api_key or "",
         subtitle_report=report,
+        export_id=export_id,
     )
     filename = f"{slugify(job.get('title') or '访谈逐字稿')}.vtt"
     return FileResponse(
@@ -1202,12 +1224,14 @@ def export_dual_subtitles(
     subtitle_format: str = "srt",
     translation_language: str | None = None,
     smart_subtitles: bool = True,
+    remove_fillers: bool = False,
     max_words: int = 10,
     max_chars: int = 70,
     deepseek_api_key: str | None = Header(
         default=None,
         alias="X-Transcriptor-DeepSeek-Key",
     ),
+    export_id: uuid.UUID | None = Header(default=None, alias="X-Transcriptor-Export-ID"),
 ) -> dict[str, Any]:
     if subtitle_format not in {"srt", "vtt"}:
         raise HTTPException(status_code=400, detail="字幕格式必须是 srt 或 vtt。")
@@ -1255,16 +1279,19 @@ def export_dual_subtitles(
         )
 
     report: dict[str, Any] = {}
-    if smart_subtitles:
-        lines = smart_subtitle_lines(
-            export_job,
-            max_words=max_words,
-            max_chars=max_chars,
-            api_key=deepseek_api_key or "",
-            base_url=base_url,
-            model=model,
-            report=report,
-        )
+    if smart_subtitles or remove_fillers:
+        with track_progress(job_id, export_id) as on_progress:
+            lines = smart_subtitle_lines(
+                export_job,
+                remove_fillers=remove_fillers,
+                max_words=max_words,
+                max_chars=max_chars,
+                api_key=deepseek_api_key or "",
+                base_url=base_url,
+                model=model,
+                report=report,
+                on_progress=on_progress,
+            )
     else:
         lines = export_subtitle_lines(export_job)
     original_lines, translated_lines = split_bilingual_lines(lines)

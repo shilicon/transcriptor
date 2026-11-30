@@ -8,6 +8,7 @@ struct ExportDestination {
     let includeTranslation: Bool
     let maxChars: Int
     let maxWords: Int
+    let removeFillers: Bool
 }
 
 @MainActor
@@ -591,9 +592,11 @@ final class AppModel: ObservableObject {
         includeTranslation: Bool,
         translationLanguage: String?,
         smartSubtitles: Bool = false,
+        removeFillers: Bool = false,
         maxWords: Int? = nil,
         maxChars: Int? = nil,
-        apiKey: String? = nil
+        apiKey: String? = nil,
+        onProgress: (@MainActor (SubtitleExportStage) -> Void)? = nil
     ) async throws -> ExportFile {
         guard let id = job?.id, selectedJobId == id else {
             throw APIError(message: "没有选中的任务。")
@@ -604,9 +607,11 @@ final class AppModel: ObservableObject {
             includeTranslation: includeTranslation,
             translationLanguage: translationLanguage,
             smartSubtitles: smartSubtitles,
+            removeFillers: removeFillers,
             maxWords: maxWords,
             maxChars: maxChars,
-            apiKey: apiKey
+            apiKey: apiKey,
+            onProgress: onProgress
         )
     }
 
@@ -614,9 +619,11 @@ final class AppModel: ObservableObject {
         format: String,
         translationLanguage: String,
         smartSubtitles: Bool,
+        removeFillers: Bool = false,
         maxWords: Int,
         maxChars: Int,
-        apiKey: String?
+        apiKey: String?,
+        onProgress: (@MainActor (SubtitleExportStage) -> Void)? = nil
     ) async throws -> DualSubtitleExport {
         guard let id = job?.id, selectedJobId == id else {
             throw APIError(message: "没有选中的任务。")
@@ -626,9 +633,11 @@ final class AppModel: ObservableObject {
             format: format,
             translationLanguage: translationLanguage,
             smartSubtitles: smartSubtitles,
+            removeFillers: removeFillers,
             maxWords: maxWords,
             maxChars: maxChars,
-            apiKey: apiKey
+            apiKey: apiKey,
+            onProgress: onProgress
         )
     }
 
@@ -663,6 +672,7 @@ final class AppModel: ObservableObject {
         var translationCheckbox: NSButton?
         var charsField: NSTextField?
         var wordsField: NSTextField?
+        var fillersCheckbox: NSButton?
         let isSubtitle = ext == "srt" || ext == "vtt"
         let includeTranslationKey = isSubtitle
             ? "export.includeSubtitleTranslation"
@@ -675,7 +685,7 @@ final class AppModel: ObservableObject {
                     x: 0,
                     y: 0,
                     width: 420,
-                    height: hasTranslation ? 84 : 54
+                    height: hasTranslation ? 138 : 108
                 )
             )
             let charsLabel = NSTextField(labelWithString: "每行最多字符")
@@ -700,6 +710,17 @@ final class AppModel: ObservableObject {
             container.addSubview(words)
             charsField = chars
             wordsField = words
+            let fillers = NSButton(checkboxWithTitle: "AI 去水词（英文原文）", target: nil, action: nil)
+            fillers.frame = NSRect(x: 12, y: 76, width: 396, height: 22)
+            fillers.state = UserDefaults.standard.bool(forKey: "subtitle.removeFillers") ? .on : .off
+            fillers.toolTip = "按上下文去掉 you know、um 等无意义口头填充语，保留有实际含义的表达"
+            let fillerNote = NSTextField(labelWithString: "只清理导出的英文字幕；逐字稿和已有译文保持原样。")
+            fillerNote.frame = NSRect(x: 32, y: 50, width: 376, height: 20)
+            fillerNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            fillerNote.textColor = .secondaryLabelColor
+            container.addSubview(fillers)
+            container.addSubview(fillerNote)
+            fillersCheckbox = fillers
             panel.accessoryView = container
         } else if let translationLanguage, !translationLanguage.isEmpty {
             let container = NSView(
@@ -721,12 +742,12 @@ final class AppModel: ObservableObject {
             )
             checkbox.frame = NSRect(
                 x: 12,
-                y: isSubtitle ? 52 : 10,
+                y: isSubtitle ? 108 : 10,
                 width: isSubtitle ? 396 : 336,
                 height: 22
             )
             checkbox.toolTip = isSubtitle
-                ? "原文和译文保存为两个时间轴一致的字幕文件"
+                ? "分别保存原文和译文；去水词仅清理英文原文，已有译文保留"
                 : "取消勾选则只导出原文"
             let defaults = UserDefaults.standard
             let include = defaults.object(
@@ -761,12 +782,14 @@ final class AppModel: ObservableObject {
         if isSubtitle {
             UserDefaults.standard.set(maxChars, forKey: "subtitle.maxChars")
             UserDefaults.standard.set(maxWords, forKey: "subtitle.maxWords")
+            UserDefaults.standard.set(fillersCheckbox?.state == .on, forKey: "subtitle.removeFillers")
         }
         return ExportDestination(
             url: url,
             includeTranslation: includeTranslation,
             maxChars: maxChars,
-            maxWords: maxWords
+            maxWords: maxWords,
+            removeFillers: fillersCheckbox?.state == .on
         )
     }
 

@@ -384,7 +384,7 @@ class DualSubtitleExportTests(unittest.TestCase):
             }
             save_job(job)
 
-            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report):
+            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report, remove_fillers=False, on_progress=None):
                 report.update(mode="partial", message="部分使用规则分行。")
                 return [
                     (0.0, 1.0, "Hello\n你好", "S1"),
@@ -486,7 +486,7 @@ class SmartSubtitleExportTests(unittest.TestCase):
             save_job(job)
             captured = {}
 
-            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report):
+            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report, remove_fillers=False, on_progress=None):
                 report.update(mode="ai", message="AI 语义分行与复审已完成。")
                 captured.update(
                     {

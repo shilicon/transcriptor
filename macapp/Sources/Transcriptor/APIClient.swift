@@ -200,15 +200,62 @@ struct APIClient {
         return try decoder.decode(Job.self, from: data)
     }
 
+    private func subtitleExportResponse(
+        for exportRequest: URLRequest,
+        jobID: String,
+        onProgress: (@MainActor (SubtitleExportStage) -> Void)?
+    ) async throws -> (Data, URLResponse) {
+        guard let onProgress else {
+            return try await URLSession.shared.data(for: exportRequest)
+        }
+        let exportID = UUID().uuidString
+        var req = exportRequest
+        req.setValue(exportID, forHTTPHeaderField: "X-Transcriptor-Export-ID")
+        let monitor = Task {
+            var previous: SubtitleExportStage?
+            while !Task.isCancelled {
+                do {
+                    let progress: SubtitleExportProgress = try await get(
+                        "jobs/\(jobID)/subtitle-progress/\(exportID)", timeout: 5
+                    )
+                    try Task.checkCancellation()
+                    if progress.stage == "failed" { return }
+                    if let stage = SubtitleExportStage(rawValue: progress.stage), stage != previous {
+                        await onProgress(stage)
+                        previous = stage
+                    }
+                } catch {
+                    // A missed progress update must not interrupt the export.
+                    if Task.isCancelled { return }
+                }
+                do {
+                    try await Task.sleep(nanoseconds: 400_000_000)
+                } catch { return }
+            }
+        }
+        do {
+            let result = try await URLSession.shared.data(for: req)
+            monitor.cancel()
+            await monitor.value
+            return result
+        } catch {
+            monitor.cancel()
+            await monitor.value
+            throw error
+        }
+    }
+
     func export(
         _ id: String,
         extension ext: String,
         includeTranslation: Bool,
         translationLanguage: String?,
         smartSubtitles: Bool = false,
+        removeFillers: Bool = false,
         maxWords: Int? = nil,
         maxChars: Int? = nil,
-        apiKey: String? = nil
+        apiKey: String? = nil,
+        onProgress: (@MainActor (SubtitleExportStage) -> Void)? = nil
     ) async throws -> ExportFile {
         var queryItems = [
             URLQueryItem(
@@ -226,7 +273,7 @@ struct APIClient {
                 )
             )
         }
-        if smartSubtitles {
+        if smartSubtitles || removeFillers {
             queryItems.append(
                 URLQueryItem(name: "smart_subtitles", value: "true")
             )
@@ -241,12 +288,13 @@ struct APIClient {
                 )
             }
         }
+        queryItems.append(URLQueryItem(name: "remove_fillers", value: removeFillers ? "true" : "false"))
         var req = request(
             path: "jobs/\(id)/export.\(ext)",
-            timeout: smartSubtitles ? 600 : 300,
+            timeout: (smartSubtitles || removeFillers) ? 600 : 300,
             queryItems: queryItems
         )
-        if smartSubtitles,
+        if smartSubtitles || removeFillers,
            let apiKey,
            !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             req.setValue(
@@ -254,7 +302,9 @@ struct APIClient {
                 forHTTPHeaderField: "X-Transcriptor-DeepSeek-Key"
             )
         }
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await subtitleExportResponse(
+            for: req, jobID: id, onProgress: onProgress
+        )
         try check(response, data)
         let report = (response as? HTTPURLResponse)?
             .value(forHTTPHeaderField: "X-Transcriptor-Subtitle-Report")
@@ -267,9 +317,11 @@ struct APIClient {
         format: String,
         translationLanguage: String,
         smartSubtitles: Bool,
+        removeFillers: Bool = false,
         maxWords: Int,
         maxChars: Int,
-        apiKey: String?
+        apiKey: String?,
+        onProgress: (@MainActor (SubtitleExportStage) -> Void)? = nil
     ) async throws -> DualSubtitleExport {
         let queryItems = [
             URLQueryItem(name: "subtitle_format", value: format),
@@ -281,6 +333,7 @@ struct APIClient {
                 name: "smart_subtitles",
                 value: smartSubtitles ? "true" : "false"
             ),
+            URLQueryItem(name: "remove_fillers", value: removeFillers ? "true" : "false"),
             URLQueryItem(name: "max_words", value: String(maxWords)),
             URLQueryItem(name: "max_chars", value: String(maxChars)),
         ]
@@ -296,7 +349,9 @@ struct APIClient {
                 forHTTPHeaderField: "X-Transcriptor-DeepSeek-Key"
             )
         }
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await subtitleExportResponse(
+            for: req, jobID: id, onProgress: onProgress
+        )
         try check(response, data)
         return try decoder.decode(DualSubtitleExport.self, from: data)
     }

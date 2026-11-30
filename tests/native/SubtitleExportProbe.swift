@@ -7,6 +7,10 @@ final class SubtitleURLProtocol: URLProtocol {
     override func startLoading() {
         precondition(request.timeoutInterval == 600)
         precondition(request.value(forHTTPHeaderField: "X-Transcriptor-DeepSeek-Key") == "synthetic")
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
+        let expectedCleanup = request.url!.path.contains("/clean/") ? "true" : "false"
+        precondition(query.first { $0.name == "remove_fillers" }?.value == expectedCleanup)
+        precondition(!request.url!.absoluteString.contains("synthetic"))
         let report = ["mode": "partial", "message": "部分使用规则分行。"]
         var headers = [String: String]()
         let data: Data
@@ -35,27 +39,31 @@ struct SubtitleExportProbe {
         URLProtocol.registerClass(SubtitleURLProtocol.self)
         defer { URLProtocol.unregisterClass(SubtitleURLProtocol.self) }
         let api = APIClient(token: "synthetic-session")
-        for ext in ["srt", "vtt"] {
-            let file = try await api.export("test", extension: ext, includeTranslation: false,
-                                            translationLanguage: nil, smartSubtitles: true,
+        for removeFillers in [false, true] {
+          let jobID = removeFillers ? "clean" : "test"
+          for ext in ["srt", "vtt"] {
+            let file = try await api.export(jobID, extension: ext, includeTranslation: false,
+                                            translationLanguage: nil, smartSubtitles: !removeFillers, removeFillers: removeFillers,
                                             maxWords: 10, maxChars: 70, apiKey: "synthetic")
             precondition(file.subtitleReport?.mode == "partial")
             precondition(file.subtitleReport?.message == "部分使用规则分行。")
             precondition(String(data: file.data, encoding: .utf8)!.contains("Original"))
             try checkConfirmation(report: file.subtitleReport, ext: ext, tracks: 1)
-        }
-        for ext in ["srt", "vtt"] {
-            let dual = try await api.exportDualSubtitles("test", format: ext, translationLanguage: "Chinese",
-                                                     smartSubtitles: true, maxWords: 10, maxChars: 70,
+          }
+          for ext in ["srt", "vtt"] {
+            let dual = try await api.exportDualSubtitles(jobID, format: ext, translationLanguage: "Chinese",
+                                                     smartSubtitles: !removeFillers, removeFillers: removeFillers, maxWords: 10, maxChars: 70,
                                                      apiKey: "synthetic")
             precondition(dual.subtitleReport?.mode == "partial")
             precondition(dual.subtitleReport?.message == "部分使用规则分行。")
             precondition(dual.original == "Original" && dual.translation == "译文")
             try checkConfirmation(report: dual.subtitleReport, ext: ext, tracks: 2)
+          }
         }
         let reports: [SubtitleExportReport?] = [
             .init(mode: "fallback", message: "未配置 AI API Key。"),
             .init(mode: "partial", message: "AI 分行已完成，部分语义复审未完成。"),
+            .init(mode: "partial", message: "AI 去水词未完成，受影响批次保留原文。"),
             .init(mode: "unrecognized", message: "未知处理结果。"),
             nil,
         ]

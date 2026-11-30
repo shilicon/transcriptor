@@ -191,6 +191,26 @@ struct ResegmentPayload: Codable {
     }
 }
 
+enum SubtitleExportStage: String {
+    case preparing
+    case removingFillers = "removing_fillers"
+    case segmenting
+    case rendering
+
+    var message: String {
+        switch self {
+        case .preparing: return "正在准备字幕…"
+        case .removingFillers: return "正在去水词…"
+        case .segmenting: return "正在进行 AI 语义分行…"
+        case .rendering: return "正在生成字幕文件…"
+        }
+    }
+}
+
+struct SubtitleExportProgress: Decodable {
+    let stage: String
+}
+
 struct SubtitleExportReport: Codable {
     var mode: String
     var message: String

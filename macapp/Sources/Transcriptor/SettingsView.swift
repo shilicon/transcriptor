@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage("glossaryDefault") private var glossaryDefault = false
     @AppStorage("subtitle.maxWords") private var subtitleMaxWords = 10
     @AppStorage("subtitle.maxChars") private var subtitleMaxChars = 70
+    @AppStorage("subtitle.removeFillers") private var subtitleRemoveFillers = false
     @AppStorage("deepseek.keyRevision") private var keyRevision = 0
 
     @State private var apiKey = ""
@@ -85,7 +86,11 @@ struct SettingsView: View {
                     value: $subtitleMaxWords,
                     in: 4...20
                 )
-                Text("字符数是硬性上限；单词数只是 AI 的目标，短单词可以适当超过，以充分利用字符空间。AI 会按语义分行，避免只有几个词的碎行；AI 不可用时回退到规则分行。")
+                Text("字符数是硬性上限；单词数只是 AI 的目标。AI 按语义分行与复审；未完成时会在保存前提示确认。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Toggle("默认启用 AI 去水词（英文原文）", isOn: $subtitleRemoveFillers)
+                Text("根据上下文去掉 you know、um、uh 等无意义口头填充语，保留有实际含义的表达。只清理导出的英文字幕，逐字稿和已有译文保持原样；也可在保存时单独开关。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

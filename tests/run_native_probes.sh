@@ -17,6 +17,15 @@ swiftc -swift-version 5 -parse-as-library \
 
 swiftc -swift-version 5 -parse-as-library \
   -module-cache-path "$BUILD/module-cache" \
+  "$ROOT/macapp/Sources/Transcriptor/APIClient.swift" \
+  "$ROOT/macapp/Sources/Transcriptor/Models.swift" \
+  "$ROOT/tests/native/SubtitleProgressProbe.swift" \
+  -o "$BUILD/subtitle-progress-probe"
+
+"$BUILD/subtitle-progress-probe"
+
+swiftc -swift-version 5 -parse-as-library \
+  -module-cache-path "$BUILD/module-cache" \
   "$ROOT/macapp/Sources/Transcriptor/AppModel.swift" \
   "$ROOT/macapp/Sources/Transcriptor/APIClient.swift" \
   "$ROOT/macapp/Sources/Transcriptor/Models.swift" \
