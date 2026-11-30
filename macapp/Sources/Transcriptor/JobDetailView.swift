@@ -5,28 +5,6 @@ private enum DetailTab: String, CaseIterable {
     case chapters = "章节"
 }
 
-private struct ExportProgressInfo: Identifiable {
-    let id = UUID()
-    var message: String
-}
-
-private struct ExportProgressView: View {
-    let info: ExportProgressInfo
-
-    var body: some View {
-        VStack(spacing: 16) {
-            ProgressView()
-                .controlSize(.large)
-            Text(info.message)
-                .font(.headline)
-                .multilineTextAlignment(.center)
-        }
-        .padding(28)
-        .frame(width: 380)
-        .interactiveDismissDisabled()
-    }
-}
-
 private struct SubtitleExportWarningView: View {
     let report: SubtitleExportReport
     let cancel: () -> Void
@@ -626,14 +604,17 @@ struct JobDetailView: View {
         let apiKey = smartSubtitles
             ? KeychainStore.load(account: KeychainStore.deepSeekAccount)
             : nil
-        let progress = ExportProgressInfo(message: smartSubtitles
-            ? SubtitleExportStage.preparing.message
-            : "正在生成 \(ext.uppercased()) 文件…")
+        let progress = smartSubtitles
+            ? ExportProgressInfo.subtitles(
+                removeFillers: destination.removeFillers,
+                includeTranslation: separateSubtitles
+            )
+            : ExportProgressInfo(message: "正在生成 \(ext.uppercased()) 文件…")
         exportProgress = progress
         let onProgress: @MainActor (SubtitleExportStage) -> Void = { stage in
             guard exportProgress?.id == progress.id,
                   exportConfirmation.pending == nil else { return }
-            exportProgress?.message = stage.message
+            exportProgress?.advance(to: stage)
         }
         Task {
             defer {
