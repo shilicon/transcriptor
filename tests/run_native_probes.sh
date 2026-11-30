@@ -7,6 +7,15 @@ trap 'rm -rf "$BUILD"' EXIT
 
 swiftc -swift-version 5 -parse-as-library \
   -module-cache-path "$BUILD/module-cache" \
+  "$ROOT/macapp/Sources/Transcriptor/APIClient.swift" \
+  "$ROOT/macapp/Sources/Transcriptor/Models.swift" \
+  "$ROOT/tests/native/SubtitleExportProbe.swift" \
+  -o "$BUILD/subtitle-export-probe"
+
+"$BUILD/subtitle-export-probe"
+
+swiftc -swift-version 5 -parse-as-library \
+  -module-cache-path "$BUILD/module-cache" \
   "$ROOT/macapp/Sources/Transcriptor/AppModel.swift" \
   "$ROOT/macapp/Sources/Transcriptor/APIClient.swift" \
   "$ROOT/macapp/Sources/Transcriptor/Models.swift" \

@@ -86,6 +86,39 @@ class SubtitleExportTests(unittest.TestCase):
         self.assertIn("第一句话", text)
         self.assertNotIn("第一句话。", text)
 
+    def test_subtitles_are_trimmed_to_audio_duration(self):
+        job = sample_job()
+        job["audio"] = {"duration": 2.0}
+        text = render_srt(job)
+        self.assertEqual(text.count("-->"), 1)
+        self.assertIn("00:00:00,000 --> 00:00:02,000", text)
+        self.assertNotIn("第二句话", text)
+
+    def test_repeated_tail_hallucination_is_removed(self):
+        job = sample_job()
+        job["segments"] = [
+            {"start": 0.0, "end": 1.0, "text": "The real ending.", "speaker_id": "S1"},
+            {"start": 1.0, "end": 2.0, "text": "you", "speaker_id": "S1"},
+            {"start": 2.0, "end": 3.0, "text": "you", "speaker_id": "S1"},
+            {"start": 3.0, "end": 4.0, "text": "you", "speaker_id": "S1"},
+        ]
+        job["paragraphs"] = []
+        text = render_srt(job)
+        self.assertIn("The real ending", text)
+        self.assertNotIn("you", text)
+        self.assertEqual(text.count("-->"), 1)
+
+    def test_single_tail_you_is_not_removed(self):
+        job = sample_job()
+        job["segments"] = [
+            {"start": 0.0, "end": 1.0, "text": "The real ending.", "speaker_id": "S1"},
+            {"start": 1.0, "end": 2.0, "text": "you", "speaker_id": "S1"},
+        ]
+        job["paragraphs"] = []
+        text = render_srt(job)
+        self.assertEqual(text.count("-->"), 2)
+        self.assertIn("you", text)
+
     def test_trailing_soft_punctuation_is_removed_but_questions_survive(self):
         job = sample_job()
         job["segments"] = [

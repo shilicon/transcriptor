@@ -209,7 +209,7 @@ struct APIClient {
         maxWords: Int? = nil,
         maxChars: Int? = nil,
         apiKey: String? = nil
-    ) async throws -> Data {
+    ) async throws -> ExportFile {
         var queryItems = [
             URLQueryItem(
                 name: "include_translation",
@@ -243,7 +243,7 @@ struct APIClient {
         }
         var req = request(
             path: "jobs/\(id)/export.\(ext)",
-            timeout: 300,
+            timeout: smartSubtitles ? 600 : 300,
             queryItems: queryItems
         )
         if smartSubtitles,
@@ -256,7 +256,10 @@ struct APIClient {
         }
         let (data, response) = try await URLSession.shared.data(for: req)
         try check(response, data)
-        return data
+        let report = (response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "X-Transcriptor-Subtitle-Report")
+            .flatMap { try? decoder.decode(SubtitleExportReport.self, from: Data($0.utf8)) }
+        return ExportFile(data: data, subtitleReport: report)
     }
 
     func exportDualSubtitles(
@@ -283,7 +286,7 @@ struct APIClient {
         ]
         var req = request(
             path: "jobs/\(id)/subtitles/dual",
-            timeout: 300,
+            timeout: 600,
             queryItems: queryItems
         )
         if let apiKey,

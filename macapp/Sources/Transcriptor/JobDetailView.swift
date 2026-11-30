@@ -40,6 +40,8 @@ struct JobDetailView: View {
     @State private var showUndoConfirm = false
     @State private var showResegmentConfirm = false
     @State private var exportProgress: ExportProgressInfo?
+    @State private var exportReport: SubtitleExportReport?
+    @State private var exportReportJobID: String?
     @AppStorage("translation.target") private var translationTarget = "简体中文"
     @AppStorage("translation.show") private var showTranslations = true
     @AppStorage("subtitle.maxWords") private var subtitleMaxWords = 10
@@ -68,6 +70,18 @@ struct JobDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
+                if let report = exportReport, exportReportJobID == current.id {
+                    Card {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("字幕已导出", systemImage: report.mode == "ai"
+                                  ? "checkmark.circle" : "exclamationmark.circle")
+                                .foregroundStyle(report.mode == "ai" ? Color.green : Color.orange)
+                            Text(report.message)
+                                .font(.caption)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
                 if current.statusValue == .queued || current.statusValue == .running {
                     progressCard
                 }
@@ -560,15 +574,17 @@ struct JobDetailView: View {
         }
         let includeTranslation = destination.includeTranslation && language != nil
         let smartSubtitles = ext == "srt" || ext == "vtt"
+        let exportingJobID = current.id
+        exportReport = nil
         let separateSubtitles = smartSubtitles && includeTranslation
         let apiKey = smartSubtitles
             ? KeychainStore.load(account: KeychainStore.deepSeekAccount)
             : nil
         let progressMessage: String
         if separateSubtitles {
-            progressMessage = "正在调用 AI 智能分行，生成原文和译文字幕…"
+            progressMessage = "正在分批进行 AI 语义分行与复审，生成原文和译文字幕…"
         } else if smartSubtitles {
-            progressMessage = "正在调用 AI 智能分行并生成字幕…"
+            progressMessage = "正在分批进行 AI 语义分行与复审…"
         } else {
             progressMessage = "正在生成 \(ext.uppercased()) 文件…"
         }
@@ -601,8 +617,10 @@ struct JobDetailView: View {
                         openFinder: false
                     )
                     model.openExportFolder(destination.url)
+                    exportReport = dual.subtitleReport
+                    exportReportJobID = exportingJobID
                 } else {
-                    let data = try await model.exportData(
+                    let file = try await model.exportData(
                         ext,
                         includeTranslation: !smartSubtitles && includeTranslation,
                         translationLanguage: !smartSubtitles && includeTranslation
@@ -614,7 +632,9 @@ struct JobDetailView: View {
                         apiKey: apiKey
                     )
                     exportProgress?.message = "正在写入 \(ext.uppercased()) 文件…"
-                    try model.writeExport(data, to: destination.url)
+                    try model.writeExport(file.data, to: destination.url)
+                    exportReport = file.subtitleReport
+                    exportReportJobID = exportingJobID
                 }
             } catch {
                 model.errorMessage = error.localizedDescription

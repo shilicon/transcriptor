@@ -81,11 +81,11 @@ struct SettingsView: View {
                     in: 50...100
                 )
                 Stepper(
-                    "每行最多英文单词：\(subtitleMaxWords)",
+                    "目标英文单词数：\(subtitleMaxWords)",
                     value: $subtitleMaxWords,
                     in: 4...20
                 )
-                Text("导出 SRT / VTT 时使用 AI 按语义分行，尽量每行不超过该字符数和单词数，避免只有几个词的碎行；AI 不可用时回退到规则分行。")
+                Text("字符数是硬性上限；单词数只是 AI 的目标，短单词可以适当超过，以充分利用字符空间。AI 会按语义分行，避免只有几个词的碎行；AI 不可用时回退到规则分行。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

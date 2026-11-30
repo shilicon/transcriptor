@@ -594,7 +594,7 @@ final class AppModel: ObservableObject {
         maxWords: Int? = nil,
         maxChars: Int? = nil,
         apiKey: String? = nil
-    ) async throws -> Data {
+    ) async throws -> ExportFile {
         guard let id = job?.id, selectedJobId == id else {
             throw APIError(message: "没有选中的任务。")
         }
@@ -686,14 +686,14 @@ final class AppModel: ObservableObject {
             chars.stringValue = String(defaultMaxChars)
             chars.alignment = .right
             chars.toolTip = "包含空格，默认 70"
-            let wordsLabel = NSTextField(labelWithString: "每行最多单词")
+            let wordsLabel = NSTextField(labelWithString: "目标单词数")
             wordsLabel.frame = NSRect(x: 184, y: 18, width: 96, height: 20)
             wordsLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             wordsLabel.textColor = .secondaryLabelColor
             let words = NSTextField(frame: NSRect(x: 282, y: 14, width: 48, height: 24))
             words.stringValue = String(defaultMaxWords)
             words.alignment = .right
-            words.toolTip = "默认 10 个英文单词"
+            words.toolTip = "默认目标 10 个英文单词，可在字符上限内适当超出"
             container.addSubview(charsLabel)
             container.addSubview(chars)
             container.addSubview(wordsLabel)

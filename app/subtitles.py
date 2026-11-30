@@ -100,8 +100,9 @@ def _timed_lines(
     start: float,
     end: float,
     speaker_id: str = "",
+    split: bool = True,
 ) -> Iterator[tuple[float, float, str, str]]:
-    chunks = _split_text(text)
+    chunks = _split_text(text) if split else [_clean(text)]
     if not chunks:
         return
     start = max(0.0, float(start or 0))
@@ -123,19 +124,54 @@ def _timed_lines(
         cursor = chunk_end
 
 
-def subtitle_lines(job: dict[str, Any]) -> list[tuple[float, float, str, str]]:
+def _audio_duration(job: dict[str, Any]) -> float | None:
+    try:
+        duration = float((job.get("audio") or {}).get("duration") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return duration if duration > 0 else None
+
+
+def _bounded_times(
+    start: Any,
+    end: Any,
+    duration: float | None,
+) -> tuple[float, float] | None:
+    start_value = max(0.0, float(start or 0))
+    end_value = max(start_value, float(end if end is not None else start_value))
+    if duration is not None:
+        if start_value >= duration:
+            return None
+        end_value = min(end_value, duration)
+    if end_value <= start_value:
+        return None
+    return start_value, end_value
+
+
+def subtitle_lines(
+    job: dict[str, Any], *, split: bool = True,
+) -> list[tuple[float, float, str, str]]:
+    duration = _audio_duration(job)
     segments = job.get("segments") or []
     if isinstance(segments, list) and segments:
         lines: list[tuple[float, float, str, str]] = []
         for segment in sorted(segments, key=lambda item: float(item.get("start") or 0)):
             if not isinstance(segment, dict):
                 continue
+            times = _bounded_times(
+                segment.get("start"),
+                segment.get("end"),
+                duration,
+            )
+            if times is None:
+                continue
             lines.extend(
                 _timed_lines(
                     segment.get("text", ""),
-                    float(segment.get("start") or 0),
-                    float(segment.get("end") or 0),
+                    times[0],
+                    times[1],
                     str(segment.get("speaker_id") or ""),
+                    split=split,
                 )
             )
         if lines:
@@ -148,12 +184,20 @@ def subtitle_lines(job: dict[str, Any]) -> list[tuple[float, float, str, str]]:
     ):
         if not isinstance(paragraph, dict):
             continue
+        times = _bounded_times(
+            paragraph.get("start"),
+            paragraph.get("end"),
+            duration,
+        )
+        if times is None:
+            continue
         lines.extend(
             _timed_lines(
                 paragraph.get("text", ""),
-                float(paragraph.get("start") or 0),
-                float(paragraph.get("end") or 0),
+                times[0],
+                times[1],
                 str(paragraph.get("speaker_id") or ""),
+                split=split,
             )
         )
     return lines
@@ -163,6 +207,7 @@ def _bilingual_subtitle_lines(
     job: dict[str, Any],
 ) -> list[tuple[float, float, str, str]] | None:
     """Build subtitle lines with the original text and available translations."""
+    duration = _audio_duration(job)
     translations = job.get("translations")
     if not isinstance(translations, dict) or not translations:
         return None
@@ -218,13 +263,20 @@ def _bilingual_subtitle_lines(
                 text = _clean(segment.get("text"))
                 if not text:
                     continue
+                times = _bounded_times(
+                    segment.get("start"),
+                    segment.get("end"),
+                    duration,
+                )
+                if times is None:
+                    continue
                 translated = translated_by_segment.get(index) or []
                 if translated:
                     text = "\n".join([text] + translated)
                 translated_lines.append(
                     (
-                        float(segment.get("start") or 0),
-                        float(segment.get("end") or 0),
+                        times[0],
+                        times[1],
                         text,
                         str(segment.get("speaker_id") or ""),
                     )
@@ -254,8 +306,11 @@ def _bilingual_subtitle_lines(
         end = float(paragraph.get("end") if paragraph.get("end") is not None else start)
         if end <= start:
             end = start + max(0.8, len(text) * 0.12)
+        times = _bounded_times(start, end, duration)
+        if times is None:
+            continue
         paragraph_lines.append(
-            (start, end, text, str(paragraph.get("speaker_id") or ""))
+            (times[0], times[1], text, str(paragraph.get("speaker_id") or ""))
         )
     return paragraph_lines if has_translation else None
 
@@ -275,8 +330,37 @@ def _speaker_name(job: dict[str, Any], speaker_id: str) -> str:
     return ""
 
 
-def export_subtitle_lines(job: dict[str, Any]) -> list[tuple[float, float, str, str]]:
-    return _bilingual_subtitle_lines(job) or subtitle_lines(job)
+def _trim_repeated_hallucination_tail(
+    lines: list[tuple[float, float, str, str]],
+) -> list[tuple[float, float, str, str]]:
+    """Drop a trailing run of identical short Whisper hallucinations.
+
+    Silent audio at the end of a recording is often decoded as repeated
+    ``you``/``thank you`` fragments.  Removing a run of at least three
+    identical short cues avoids exporting those phantom subtitles without
+    touching normal one-off repetitions.
+    """
+    if len(lines) < 3:
+        return lines
+    last_text = str(lines[-1][2]).split("\n", 1)[0]
+    key = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", last_text.lower())
+    if not key or len(key) > 12:
+        return lines
+    count = 0
+    for line in reversed(lines):
+        first = str(line[2]).split("\n", 1)[0]
+        candidate = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", first.lower())
+        if candidate != key:
+            break
+        count += 1
+    return lines[:-count] if count >= 3 else lines
+
+
+def export_subtitle_lines(
+    job: dict[str, Any], *, split: bool = True,
+) -> list[tuple[float, float, str, str]]:
+    lines = _bilingual_subtitle_lines(job) or subtitle_lines(job, split=split)
+    return _trim_repeated_hallucination_tail(lines)
 
 
 def split_subtitle_units(

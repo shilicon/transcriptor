@@ -191,11 +191,22 @@ struct ResegmentPayload: Codable {
     }
 }
 
+struct SubtitleExportReport: Codable {
+    var mode: String
+    var message: String
+}
+
+struct ExportFile {
+    var data: Data
+    var subtitleReport: SubtitleExportReport?
+}
+
 struct DualSubtitleExport: Codable {
     var format: String
     var language: String
     var original: String
     var translation: String
+    var subtitleReport: SubtitleExportReport?
 }
 
 struct TranslatePayload: Codable {

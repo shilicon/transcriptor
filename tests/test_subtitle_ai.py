@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import main, security, subtitle_ai
-from app.utils import save_job
+from app.utils import job_lock, load_job, save_job
 from tests.support import isolated_jobs_dir, make_job
 
 
@@ -50,112 +51,212 @@ def _success(content: str) -> dict:
     }
 
 
+def cadence_job() -> dict:
+    return {"segments": [
+        {"start": 33.9, "end": 38.86, "speaker_id": "S2",
+         "text": "What I'd say is that the association that you have with Cadence is the old Cadence."},
+        {"start": 39.24, "end": 42.76, "speaker_id": "S2",
+         "text": "And that Cadence has been evolving over time."},
+    ]}
+
+
 class SmartSubtitleTests(unittest.TestCase):
-    def _run(self, content: str, api_key: str = "sk-synthetic"):
+    def _run(self, job=None, responses=None, api_key="sk-synthetic", **kwargs):
         calls = []
+        report = {}
+        responses = list(responses or [{"breaks": [12, 16]}] * 2)
+        real_client = httpx.Client
 
         def handle(request):
             calls.append(json.loads(request.content))
-            return httpx.Response(
-                200,
-                request=request,
-                json=_success(content),
-            )
+            value = responses[min(len(calls) - 1, len(responses) - 1)]
+            content = value if isinstance(value, str) else json.dumps(value)
+            return httpx.Response(200, request=request, json=_success(content))
 
         transport = httpx.MockTransport(handle)
-        real_client = httpx.Client
-
-        def mock_client(*args, **kwargs):
-            return real_client(*args, transport=transport, **kwargs)
-
-        with patch.object(subtitle_ai.httpx, "Client", side_effect=mock_client):
+        with patch.object(subtitle_ai.httpx, "Client", side_effect=lambda *a, **kw:
+                          real_client(*a, transport=transport, **kw)):
             result = subtitle_ai.smart_subtitle_lines(
-                subtitle_job(),
-                max_words=5,
-                api_key=api_key,
-                base_url="https://api.deepseek.com",
-                model="deepseek-flash",
+                job or cadence_job(), api_key=api_key, report=report, **kwargs,
             )
-        return calls, result
+        return calls, result, report
 
-    def test_ai_groups_fragments_and_repairs_orphan_line(self):
-        calls, result = self._run(json.dumps({"breaks": [1, 5, 10]}))
-        self.assertEqual(len(calls), 1)
-        system = calls[0]["messages"][0]["content"]
-        self.assertIn("at most 5 English words", system)
-        self.assertIn("at most 70 characters including spaces", system)
-        self.assertIn("after a comma", system)
-        self.assertEqual(calls[0]["thinking"], {"type": "disabled"})
-        self.assertEqual(len(result), 3)
-        self.assertTrue(all(len(line[2].split()) <= 5 for line in result))
-        self.assertTrue(all(len(line[2].split()) >= 3 for line in result))
+    def test_ai_can_move_break_inside_the_old_32_character_fragment(self):
+        calls, result, report = self._run()
+        self.assertEqual([line[2] for line in result], [
+            "What I'd say is that the association that you have with Cadence",
+            "is the old Cadence.",
+            "And that Cadence has been evolving over time.",
+        ])
+        self.assertEqual(len(calls), 2)
+        body = json.loads(calls[0]["messages"][1]["content"])
+        self.assertEqual(body["words"][12]["text"], "is")
+        self.assertEqual(body["words"][12]["speaker"], "S2")
+        self.assertEqual(body["text"], " ".join(s["text"] for s in cadence_job()["segments"]))
+        self.assertEqual(report["mode"], "ai")
+        self.assertEqual(report["reviewed_batches"], 1)
+        self.assertAlmostEqual(result[0][0], 33.9)
+        self.assertAlmostEqual(result[-1][1], 42.76)
 
-    def test_without_key_uses_word_aware_fallback(self):
-        calls, result = self._run("", api_key="")
+    def test_review_repairs_semantically_bad_but_length_valid_plan(self):
+        calls, result, report = self._run(responses=[
+            {"breaks": [14, 16]}, {"breaks": [12, 16]},
+        ])
+        review = json.loads(calls[1]["messages"][1]["content"])
+        self.assertEqual(review["task"], "review")
+        self.assertTrue(review["proposed_cues"][0]["text"].endswith("is the"))
+        self.assertEqual(result[1][2], "is the old Cadence.")
+        self.assertEqual(report["mode"], "ai")
+
+    def test_review_failure_keeps_valid_plan_and_is_visible(self):
+        _, result, report = self._run(responses=[{"breaks": [12, 16]}, "invalid", "invalid"])
+        self.assertEqual(result[1][2], "is the old Cadence.")
+        self.assertEqual(report["mode"], "partial")
+        self.assertEqual(report["fallback_batches"], 0)
+        self.assertEqual(report["reviewed_batches"], 0)
+        self.assertTrue(report["errors"])
+
+    def test_invalid_json_is_retried_then_falls_back(self):
+        calls, result, report = self._run(responses=["not JSON"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("previous_error", json.loads(calls[1]["messages"][1]["content"]))
+        self.assertEqual(report["mode"], "fallback")
+        self.assertEqual(result[1][2], "is the old Cadence.")
+
+    def test_invalid_plan_is_not_silently_accepted(self):
+        for plan in [{}, {"breaks": [999]}, {"breaks": [True]},
+                     {"breaks": ["12", 16]}, {"breaks": [16, 12]},
+                     {"breaks": [12, 12, 16]}, {"breaks": []}]:
+            with self.subTest(plan=plan):
+                _, result, report = self._run(responses=[plan])
+                self.assertEqual(report["mode"], "fallback")
+                self.assertTrue(all(len(line[2]) <= 70 for line in result))
+
+    def test_truncated_response_is_rejected_even_if_json_parses(self):
+        data = _success('{"breaks":[12,16]}')
+        data["choices"][0]["finish_reason"] = "length"
+        with patch.object(subtitle_ai.httpx, "Client") as client:
+            response = client.return_value.__enter__.return_value.post.return_value
+            response.status_code = 200
+            response.json.return_value = data
+            report = {}
+            result = subtitle_ai.smart_subtitle_lines(cadence_job(), api_key="synthetic", report=report)
+        self.assertEqual(report["mode"], "fallback")
+        self.assertIn("截断", report["message"])
+        self.assertEqual(result[1][2], "is the old Cadence.")
+
+    def test_without_key_does_not_call_ai(self):
+        calls, result, report = self._run(api_key="")
         self.assertEqual(calls, [])
-        self.assertTrue(all(len(line[2].split()) <= 5 for line in result))
-        self.assertEqual(len(result), 3)
+        self.assertEqual(report["mode"], "fallback")
+        self.assertIn("未配置", report["message"])
+        self.assertTrue(all(len(line[2]) <= 70 for line in result))
 
-    def test_clause_after_comma_merges_with_following_not_previous(self):
-        lines = [
-            (0.0, 1.0, "technology that was not in the IC,", "S1"),
-            (1.0, 2.0, "but it", "S1"),
-            (2.0, 3.0, "was focused on things like automotive", "S1"),
-        ]
-        groups = subtitle_ai._repair_groups(
-            [[0], [1], [2]],
-            lines,
-            max_words=10,
-            max_chars=70,
-        )
-        self.assertEqual(groups, [[0], [1, 2]])
+    def test_character_limit_and_soft_word_target(self):
+        job = {"segments": [{"start": 0, "end": 5, "speaker_id": "S1",
+                             "text": "one two three four five six seven eight nine ten eleven"}]}
+        _, result, _ = self._run(job, api_key="", max_words=5)
+        self.assertEqual(len(result), 1)
+        self.assertGreater(len(result[0][2].split()), 5)
+        _, result, _ = self._run(job, api_key="", max_chars=50)
+        self.assertGreater(len(result), 1)
+        self.assertTrue(all(len(line[2]) <= 50 for line in result))
 
-    def test_character_limit_is_enforced_in_fallback(self):
-        with patch.object(
-            subtitle_ai.httpx,
-            "Client",
-            side_effect=AssertionError("fallback should not call AI"),
-        ):
-            result = subtitle_ai.smart_subtitle_lines(
-                subtitle_job(),
-                max_words=20,
-                max_chars=50,
-                api_key="",
-            )
-        self.assertTrue(all(len(line[2].split("\n")[0]) <= 50 for line in result))
+    def test_fallback_preserves_sentence_tails_and_short_replies(self):
+        job = {"segments": [
+            {"start": 167.08, "end": 168.34, "speaker_id": "S1", "text": "They're kind of combined together."},
+            {"start": 168.34, "end": 169.34, "speaker_id": "S2", "text": "Yeah, they are."},
+            {"start": 169.34, "end": 170.34, "speaker_id": "S2", "text": "They are."},
+        ]}
+        _, result, _ = self._run(job, api_key="")
+        self.assertEqual([line[2] for line in result], [s["text"] for s in job["segments"]])
+        self.assertEqual([line[3] for line in result], ["S1", "S2", "S2"])
+        self.assertEqual(result[0][:2], (167.08, 168.34))
 
-    def test_invalid_ai_plan_falls_back(self):
-        calls, result = self._run(json.dumps({"breaks": [99]}))
-        self.assertEqual(len(calls), 1)
-        self.assertTrue(all(len(line[2].split()) <= 5 for line in result))
-        self.assertEqual(len(result), 3)
+    def test_speaker_and_pause_boundaries_are_required_for_ai(self):
+        for speaker, start in [("S2", 1), ("S1", 4)]:
+            job = {"segments": [
+                {"start": 0, "end": 1, "speaker_id": "S1", "text": "We agree."},
+                {"start": start, "end": start + 1, "speaker_id": speaker, "text": "Yes."},
+            ]}
+            calls, result, report = self._run(job, responses=[{"breaks": []}])
+            self.assertEqual(report["mode"], "fallback")
+            self.assertEqual(len(result), 2)
+            body = json.loads(calls[0]["messages"][1]["content"])
+            self.assertEqual(body["required_breaks"], [2])
+        _, result, report = self._run(job, responses=[{"breaks": [2]}])
+        self.assertEqual(report["mode"], "ai")
+        self.assertEqual([line[2] for line in result], ["We agree.", "Yes."])
 
-    def test_cjk_source_is_not_sent_to_ai(self):
-        calls, result = self._run(
-            json.dumps({"breaks": [2]}),
-            api_key="sk-synthetic",
-        )
-        # The English fixture is still sent; use a separate CJK job below.
-        self.assertEqual(len(calls), 1)
-        cjk_job = {
-            "segments": [
-                {"start": 0, "end": 1, "text": "中文第一句。", "speaker_id": "S1"},
-                {"start": 1, "end": 2, "text": "中文第二句。", "speaker_id": "S1"},
-            ],
-            "paragraphs": [],
-            "translations": {},
-        }
-        with patch.object(
-            subtitle_ai.httpx,
-            "Client",
-            side_effect=AssertionError("CJK must not call AI"),
-        ):
-            cjk = subtitle_ai.smart_subtitle_lines(
-                cjk_job,
-                max_words=5,
-                api_key="sk-synthetic",
-            )
-        self.assertEqual(len(cjk), 2)
+    def test_a_bad_batch_does_not_discard_good_batches(self):
+        job = {"segments": [
+            {"start": i * 60, "end": i * 60 + 3, "speaker_id": "S1", "text": text}
+            for i, text in enumerate(["Good batch one.", "Broken batch two.", "Good batch three."])
+        ]}
+        real_client = httpx.Client
+        calls = []
+        def handle(request):
+            body = json.loads(json.loads(request.content)["messages"][1]["content"])
+            calls.append(body)
+            content = "invalid" if body["text"].startswith("Broken") else '{"breaks":[]}'
+            return httpx.Response(200, request=request, json=_success(content))
+        with patch.object(subtitle_ai.httpx, "Client", side_effect=lambda *a, **kw:
+                          real_client(*a, transport=httpx.MockTransport(handle), **kw)):
+            report = {}
+            result = subtitle_ai.smart_subtitle_lines(job, api_key="synthetic", report=report)
+        self.assertEqual(report["mode"], "partial")
+        self.assertEqual(report["ai_batches"], 2)
+        self.assertEqual(report["fallback_batches"], 1)
+        self.assertEqual(report["reviewed_batches"], 2)
+        self.assertEqual([line[2] for line in result], [s["text"] for s in job["segments"]])
+        first = next(c for c in calls if c["text"].startswith("Good batch one"))
+        self.assertIn("Broken batch", first["context"]["after"])
+
+    def test_long_input_is_bounded_with_no_missing_or_repeated_words(self):
+        job = {"segments": [{"start": i, "end": i + 1, "speaker_id": "S1",
+                             "text": f"word{i}"} for i in range(600)]}
+        _, result, _ = self._run(job, api_key="")
+        self.assertEqual(" ".join(line[2] for line in result), " ".join(s["text"] for s in job["segments"]))
+        source = subtitle_ai.export_subtitle_lines(job, split=False)
+        words = subtitle_ai._words(source, 70)
+        for start, end in subtitle_ai._batches(words):
+            self.assertLessEqual(end - start, subtitle_ai.BATCH_WORDS)
+            self.assertLessEqual(words[end - 1].end - words[start].start, subtitle_ai.BATCH_SECONDS)
+        self.assertEqual(result[0][0], 0)
+        self.assertEqual(result[-1][1], 600)
+
+    def test_deadline_falls_back_without_calling_ai(self):
+        with patch.object(subtitle_ai, "EXPORT_AI_SECONDS", 0):
+            calls, _, report = self._run()
+        self.assertEqual(calls, [])
+        self.assertEqual(report["mode"], "fallback")
+        self.assertIn("时间", report["message"])
+
+    def test_extremely_long_token_still_obeys_character_limit(self):
+        token = "x" * 180
+        job = {"segments": [{"start": 0, "end": 10, "speaker_id": "S1",
+                             "text": f"This is {token} done."}]}
+        _, result, _ = self._run(job, api_key="", max_chars=50)
+        self.assertTrue(all(len(line[2]) <= 50 for line in result))
+        self.assertEqual("".join(line[2].replace(" ", "") for line in result), f"Thisis{token}done.")
+
+    def test_translations_split_after_final_plan_without_losing_text(self):
+        job = make_job("translated", text="Alpha beta gamma. Delta epsilon zeta.")
+        translated = "第一段完整翻译。第二段完整翻译。"
+        job["translations"] = {"Chinese": {"texts": {"p0001": translated}}}
+        _, lines, report = self._run(job, responses=[{"breaks": [3]}])
+        original, translation = main.split_bilingual_lines(lines)
+        self.assertEqual(report["mode"], "ai")
+        self.assertEqual([line[:2] for line in original], [line[:2] for line in translation])
+        self.assertEqual("".join(line[2] for line in translation), translated)
+        self.assertEqual(" ".join(line[2] for line in original), job["segments"][0]["text"])
+
+    def test_cjk_source_is_not_sent_to_ai_and_reports_skip(self):
+        job = {"segments": [{"start": 0, "end": 1, "text": "中文第一句。", "speaker_id": "S1"}]}
+        calls, result, report = self._run(job)
+        self.assertEqual(calls, [])
+        self.assertEqual(report["mode"], "skipped")
+        self.assertEqual(result[0][2], "中文第一句。")
 
 
 class DualSubtitleExportTests(unittest.TestCase):
@@ -170,7 +271,8 @@ class DualSubtitleExportTests(unittest.TestCase):
             }
             save_job(job)
 
-            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model):
+            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report):
+                report.update(mode="partial", message="部分使用规则分行。")
                 return [
                     (0.0, 1.0, "Hello\n你好", "S1"),
                     (1.0, 2.0, "World\n世界", "S1"),
@@ -196,6 +298,7 @@ class DualSubtitleExportTests(unittest.TestCase):
 
             self.assertEqual(response.status_code, 200)
             payload = response.json()
+            self.assertEqual(payload["subtitle_report"]["mode"], "partial")
             self.assertEqual(payload["language"], "English")
             self.assertIn("Hello", payload["original"])
             self.assertIn("你好", payload["translation"])
@@ -223,6 +326,37 @@ class DualSubtitleExportTests(unittest.TestCase):
 
 
 class SmartSubtitleExportTests(unittest.TestCase):
+    def test_ai_export_releases_lock_and_rejects_results_after_an_edit(self):
+        with isolated_jobs_dir() as (_, jobs):
+            job_id = "edited-during-export"
+            save_job(make_job(job_id, "done"))
+            edited = threading.Event()
+
+            def edit():
+                with job_lock(job_id):
+                    job = load_job(job_id)
+                    job["paragraphs"][0]["text"] = "Newer user text."
+                    save_job(job)
+                edited.set()
+
+            def fake_lines(*args, **kwargs):
+                worker = threading.Thread(target=edit, daemon=True)
+                worker.start()
+                self.assertTrue(edited.wait(2), "AI export held the job lock")
+                worker.join()
+                return [(0.0, 1.0, "Stale text.", "S1")]
+
+            with patch.object(main, "smart_subtitle_lines", side_effect=fake_lines):
+                with TestClient(main.app, base_url="http://127.0.0.1:8765") as client:
+                    response = client.get(
+                        f"/api/jobs/{job_id}/export.srt",
+                        params={"smart_subtitles": "true"},
+                        headers={security.SESSION_HEADER: security.TOKEN},
+                    )
+            self.assertEqual(response.status_code, 409)
+            self.assertFalse((jobs / job_id / "transcript.srt").exists())
+            self.assertEqual(load_job(job_id)["paragraphs"][0]["text"], "Newer user text.")
+
     def test_export_passes_max_words_and_uses_grouped_lines(self):
         with isolated_jobs_dir():
             job_id = "smart-subtitle"
@@ -239,7 +373,8 @@ class SmartSubtitleExportTests(unittest.TestCase):
             save_job(job)
             captured = {}
 
-            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model):
+            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report):
+                report.update(mode="ai", message="AI 语义分行与复审已完成。")
                 captured.update(
                     {
                         "max_words": max_words,
@@ -272,11 +407,31 @@ class SmartSubtitleExportTests(unittest.TestCase):
                         },
                     )
             self.assertEqual(response.status_code, 200)
+            report = json.loads(response.headers["X-Transcriptor-Subtitle-Report"])
+            self.assertEqual(report["mode"], "ai")
             self.assertEqual(captured["max_words"], 7)
             self.assertEqual(captured["max_chars"], 65)
             self.assertEqual(captured["api_key"], "sk-synthetic")
             self.assertIn("one two three", response.text)
             self.assertIn("four five six", response.text)
+
+    def test_srt_and_vtt_report_actual_fallback_without_altering_file_format(self):
+        with isolated_jobs_dir():
+            save_job(make_job("fallback-report", "done"))
+            with TestClient(main.app, base_url="http://127.0.0.1:8765") as client:
+                for extension in ("srt", "vtt"):
+                    response = client.get(
+                        f"/api/jobs/fallback-report/export.{extension}",
+                        params={"smart_subtitles": "true"},
+                        headers={security.SESSION_HEADER: security.TOKEN},
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    report = json.loads(response.headers["X-Transcriptor-Subtitle-Report"])
+                    self.assertEqual(report["mode"], "fallback")
+                    self.assertEqual(report["fallback_batches"], 1)
+                    self.assertIn("未配置", report["message"])
+                    self.assertNotIn("AI", response.text)
+                    self.assertIn("Original approved text", response.text)
 
     def test_export_rejects_invalid_max_words_before_writing(self):
         with isolated_jobs_dir() as (_, jobs):

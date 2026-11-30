@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import math
 import os
 import re
@@ -1026,6 +1027,7 @@ def _prepare_export(
     max_words: int = 10,
     max_chars: int = 70,
     api_key: str = "",
+    subtitle_report: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], Path]:
     if not 1 <= max_words <= 50:
         raise HTTPException(
@@ -1059,23 +1061,29 @@ def _prepare_export(
                 )
             export_job = copy.deepcopy(job)
             export_job["translations"] = {language: entry}
-        subtitle_lines = None
-        if smart_subtitles and extension in {"srt", "vtt"}:
-            settings = export_job.get("settings") or {}
-            subtitle_lines = smart_subtitle_lines(
-                export_job,
-                max_words=max_words,
-                max_chars=max_chars,
-                api_key=api_key,
-                base_url=(
-                    settings.get("deepseek_base_url")
-                    or DEFAULT_DEEPSEEK_BASE_URL
-                ),
-                model=(
-                    settings.get("deepseek_model")
-                    or DEFAULT_DEEPSEEK_MODEL
-                ),
-            )
+    subtitle_lines = None
+    if smart_subtitles and extension in {"srt", "vtt"}:
+        settings = export_job.get("settings") or {}
+        subtitle_lines = smart_subtitle_lines(
+            export_job,
+            max_words=max_words,
+            max_chars=max_chars,
+            api_key=api_key,
+            report=subtitle_report,
+            base_url=(
+                settings.get("deepseek_base_url")
+                or DEFAULT_DEEPSEEK_BASE_URL
+            ),
+            model=(
+                settings.get("deepseek_model")
+                or DEFAULT_DEEPSEEK_MODEL
+            ),
+        )
+    # AI calls may take minutes. Release the job lock while working on the
+    # snapshot, then reject a stale result instead of overwriting newer edits.
+    with job_lock(job_id):
+        if _require_job(job_id) != job:
+            raise HTTPException(status_code=409, detail="逐字稿在导出期间有更新，请重新导出。")
         try:
             write_exports(
                 export_job,
@@ -1137,6 +1145,7 @@ def export_srt(
         alias="X-Transcriptor-DeepSeek-Key",
     ),
 ) -> FileResponse:
+    report: dict[str, Any] = {}
     job, path = _prepare_export(
         job_id,
         "srt",
@@ -1146,9 +1155,13 @@ def export_srt(
         max_words=max_words,
         max_chars=max_chars,
         api_key=deepseek_api_key or "",
+        subtitle_report=report,
     )
     filename = f"{slugify(job.get('title') or '访谈逐字稿')}.srt"
-    return FileResponse(str(path), media_type="application/x-subrip", filename=filename)
+    return FileResponse(
+        str(path), media_type="application/x-subrip", filename=filename,
+        headers={"X-Transcriptor-Subtitle-Report": json.dumps(report, ensure_ascii=True)} if report else None,
+    )
 
 
 @app.get("/api/jobs/{job_id}/export.vtt")
@@ -1164,6 +1177,7 @@ def export_vtt(
         alias="X-Transcriptor-DeepSeek-Key",
     ),
 ) -> FileResponse:
+    report: dict[str, Any] = {}
     job, path = _prepare_export(
         job_id,
         "vtt",
@@ -1173,9 +1187,13 @@ def export_vtt(
         max_words=max_words,
         max_chars=max_chars,
         api_key=deepseek_api_key or "",
+        subtitle_report=report,
     )
     filename = f"{slugify(job.get('title') or '访谈逐字稿')}.vtt"
-    return FileResponse(str(path), media_type="text/vtt", filename=filename)
+    return FileResponse(
+        str(path), media_type="text/vtt", filename=filename,
+        headers={"X-Transcriptor-Subtitle-Report": json.dumps(report, ensure_ascii=True)} if report else None,
+    )
 
 
 @app.get("/api/jobs/{job_id}/subtitles/dual")
@@ -1190,7 +1208,7 @@ def export_dual_subtitles(
         default=None,
         alias="X-Transcriptor-DeepSeek-Key",
     ),
-) -> dict[str, str]:
+) -> dict[str, Any]:
     if subtitle_format not in {"srt", "vtt"}:
         raise HTTPException(status_code=400, detail="字幕格式必须是 srt 或 vtt。")
     if not 1 <= max_words <= 50:
@@ -1236,6 +1254,7 @@ def export_dual_subtitles(
             or DEFAULT_DEEPSEEK_MODEL
         )
 
+    report: dict[str, Any] = {}
     if smart_subtitles:
         lines = smart_subtitle_lines(
             export_job,
@@ -1244,6 +1263,7 @@ def export_dual_subtitles(
             api_key=deepseek_api_key or "",
             base_url=base_url,
             model=model,
+            report=report,
         )
     else:
         lines = export_subtitle_lines(export_job)
@@ -1264,6 +1284,7 @@ def export_dual_subtitles(
         "language": language,
         "original": original,
         "translation": translated,
+        "subtitle_report": report or None,
     }
 
 
