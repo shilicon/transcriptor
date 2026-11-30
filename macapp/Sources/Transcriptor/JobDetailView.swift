@@ -5,6 +5,31 @@ private enum DetailTab: String, CaseIterable {
     case chapters = "章节"
 }
 
+private struct ExportProgressInfo: Identifiable {
+    let id = UUID()
+    var message: String
+}
+
+private struct ExportProgressView: View {
+    let info: ExportProgressInfo
+
+    var body: some View {
+        VStack(spacing: 16) {
+            ProgressView()
+                .controlSize(.large)
+            Text(info.message)
+                .font(.headline)
+                .multilineTextAlignment(.center)
+            Text("导出可能需要一些时间，请稍候。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(28)
+        .frame(width: 380)
+        .interactiveDismissDisabled()
+    }
+}
+
 struct JobDetailView: View {
     let job: Job
     @EnvironmentObject private var model: AppModel
@@ -14,8 +39,11 @@ struct JobDetailView: View {
     @State private var showDeleteConfirm = false
     @State private var showUndoConfirm = false
     @State private var showResegmentConfirm = false
+    @State private var exportProgress: ExportProgressInfo?
     @AppStorage("translation.target") private var translationTarget = "简体中文"
     @AppStorage("translation.show") private var showTranslations = true
+    @AppStorage("subtitle.maxWords") private var subtitleMaxWords = 10
+    @AppStorage("subtitle.maxChars") private var subtitleMaxChars = 70
     @AppStorage("deepseek.baseURL") private var deepseekBaseURL = "https://api.deepseek.com"
     @AppStorage("deepseek.model") private var deepseekModel = "deepseek-flash"
 
@@ -104,6 +132,9 @@ struct JobDetailView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将按当前逐字稿文字重新分段。已有译文会被清除")
+        }
+        .sheet(item: $exportProgress) { info in
+            ExportProgressView(info: info)
         }
     }
 
@@ -521,22 +552,86 @@ struct JobDetailView: View {
         guard let destination = model.chooseExportDestination(
             suggestedName: current.title,
             ext: ext,
-            translationLanguage: language
+            translationLanguage: language,
+            defaultMaxChars: subtitleMaxChars,
+            defaultMaxWords: subtitleMaxWords
         ) else {
             return
         }
         let includeTranslation = destination.includeTranslation && language != nil
+        let smartSubtitles = ext == "srt" || ext == "vtt"
+        let separateSubtitles = smartSubtitles && includeTranslation
+        let apiKey = smartSubtitles
+            ? KeychainStore.load(account: KeychainStore.deepSeekAccount)
+            : nil
+        let progressMessage: String
+        if separateSubtitles {
+            progressMessage = "正在调用 AI 智能分行，生成原文和译文字幕…"
+        } else if smartSubtitles {
+            progressMessage = "正在调用 AI 智能分行并生成字幕…"
+        } else {
+            progressMessage = "正在生成 \(ext.uppercased()) 文件…"
+        }
+        exportProgress = ExportProgressInfo(message: progressMessage)
         Task {
+            defer { exportProgress = nil }
             do {
-                let data = try await model.exportData(
-                    ext,
-                    includeTranslation: includeTranslation,
-                    translationLanguage: includeTranslation ? language : nil
-                )
-                try model.writeExport(data, to: destination.url)
+                if separateSubtitles, let language {
+                    let dual = try await model.exportDualSubtitles(
+                        format: ext,
+                        translationLanguage: language,
+                        smartSubtitles: true,
+                        maxWords: destination.maxWords,
+                        maxChars: destination.maxChars,
+                        apiKey: apiKey
+                    )
+                    let translationURL = translatedSubtitleURL(
+                        for: destination.url,
+                        language: dual.language
+                    )
+                    exportProgress?.message = "正在写入原文和译文字幕文件…"
+                    try model.writeExport(
+                        Data(dual.original.utf8),
+                        to: destination.url,
+                        openFinder: false
+                    )
+                    try model.writeExport(
+                        Data(dual.translation.utf8),
+                        to: translationURL,
+                        openFinder: false
+                    )
+                    model.openExportFolder(destination.url)
+                } else {
+                    let data = try await model.exportData(
+                        ext,
+                        includeTranslation: !smartSubtitles && includeTranslation,
+                        translationLanguage: !smartSubtitles && includeTranslation
+                            ? language
+                            : nil,
+                        smartSubtitles: smartSubtitles,
+                        maxWords: smartSubtitles ? destination.maxWords : nil,
+                        maxChars: smartSubtitles ? destination.maxChars : nil,
+                        apiKey: apiKey
+                    )
+                    exportProgress?.message = "正在写入 \(ext.uppercased()) 文件…"
+                    try model.writeExport(data, to: destination.url)
+                }
             } catch {
                 model.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    private func translatedSubtitleURL(
+        for url: URL,
+        language: String
+    ) -> URL {
+        let safeLanguage = language
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let base = url.deletingPathExtension().lastPathComponent
+        let ext = url.pathExtension
+        return url.deletingLastPathComponent()
+            .appendingPathComponent("\(base).\(safeLanguage).\(ext)")
     }
 }

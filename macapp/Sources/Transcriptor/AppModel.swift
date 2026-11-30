@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct ExportDestination {
     let url: URL
     let includeTranslation: Bool
+    let maxChars: Int
+    let maxWords: Int
 }
 
 @MainActor
@@ -587,7 +589,11 @@ final class AppModel: ObservableObject {
     func exportData(
         _ ext: String,
         includeTranslation: Bool,
-        translationLanguage: String?
+        translationLanguage: String?,
+        smartSubtitles: Bool = false,
+        maxWords: Int? = nil,
+        maxChars: Int? = nil,
+        apiKey: String? = nil
     ) async throws -> Data {
         guard let id = job?.id, selectedJobId == id else {
             throw APIError(message: "没有选中的任务。")
@@ -596,14 +602,42 @@ final class AppModel: ObservableObject {
             id,
             extension: ext,
             includeTranslation: includeTranslation,
-            translationLanguage: translationLanguage
+            translationLanguage: translationLanguage,
+            smartSubtitles: smartSubtitles,
+            maxWords: maxWords,
+            maxChars: maxChars,
+            apiKey: apiKey
+        )
+    }
+
+    func exportDualSubtitles(
+        format: String,
+        translationLanguage: String,
+        smartSubtitles: Bool,
+        maxWords: Int,
+        maxChars: Int,
+        apiKey: String?
+    ) async throws -> DualSubtitleExport {
+        guard let id = job?.id, selectedJobId == id else {
+            throw APIError(message: "没有选中的任务。")
+        }
+        return try await api.exportDualSubtitles(
+            id,
+            format: format,
+            translationLanguage: translationLanguage,
+            smartSubtitles: smartSubtitles,
+            maxWords: maxWords,
+            maxChars: maxChars,
+            apiKey: apiKey
         )
     }
 
     func chooseExportDestination(
         suggestedName: String,
         ext: String,
-        translationLanguage: String?
+        translationLanguage: String?,
+        defaultMaxChars: Int,
+        defaultMaxWords: Int
     ) -> ExportDestination? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(suggestedName).\(ext)"
@@ -627,20 +661,76 @@ final class AppModel: ObservableObject {
         }
 
         var translationCheckbox: NSButton?
-        if let translationLanguage, !translationLanguage.isEmpty {
+        var charsField: NSTextField?
+        var wordsField: NSTextField?
+        let isSubtitle = ext == "srt" || ext == "vtt"
+        let includeTranslationKey = isSubtitle
+            ? "export.includeSubtitleTranslation"
+            : "export.includeTranslation"
+
+        if isSubtitle {
+            let hasTranslation = translationLanguage?.isEmpty == false
+            let container = NSView(
+                frame: NSRect(
+                    x: 0,
+                    y: 0,
+                    width: 420,
+                    height: hasTranslation ? 84 : 54
+                )
+            )
+            let charsLabel = NSTextField(labelWithString: "每行最多字符")
+            charsLabel.frame = NSRect(x: 12, y: 18, width: 96, height: 20)
+            charsLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            charsLabel.textColor = .secondaryLabelColor
+            let chars = NSTextField(frame: NSRect(x: 110, y: 14, width: 56, height: 24))
+            chars.stringValue = String(defaultMaxChars)
+            chars.alignment = .right
+            chars.toolTip = "包含空格，默认 70"
+            let wordsLabel = NSTextField(labelWithString: "每行最多单词")
+            wordsLabel.frame = NSRect(x: 184, y: 18, width: 96, height: 20)
+            wordsLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            wordsLabel.textColor = .secondaryLabelColor
+            let words = NSTextField(frame: NSRect(x: 282, y: 14, width: 48, height: 24))
+            words.stringValue = String(defaultMaxWords)
+            words.alignment = .right
+            words.toolTip = "默认 10 个英文单词"
+            container.addSubview(charsLabel)
+            container.addSubview(chars)
+            container.addSubview(wordsLabel)
+            container.addSubview(words)
+            charsField = chars
+            wordsField = words
+            panel.accessoryView = container
+        } else if let translationLanguage, !translationLanguage.isEmpty {
             let container = NSView(
                 frame: NSRect(x: 0, y: 0, width: 360, height: 44)
             )
+            panel.accessoryView = container
+        }
+
+        if let translationLanguage, !translationLanguage.isEmpty {
+            let container = panel.accessoryView ?? NSView(
+                frame: NSRect(x: 0, y: 0, width: 360, height: 44)
+            )
             let checkbox = NSButton(
-                checkboxWithTitle: "包含译文（\(translationLanguage)）",
+                checkboxWithTitle: isSubtitle
+                    ? "同时保存译文字幕（\(translationLanguage)）"
+                    : "包含译文（\(translationLanguage)）",
                 target: nil,
                 action: nil
             )
-            checkbox.frame = NSRect(x: 12, y: 10, width: 336, height: 22)
-            checkbox.toolTip = "取消勾选则只导出原文"
+            checkbox.frame = NSRect(
+                x: 12,
+                y: isSubtitle ? 52 : 10,
+                width: isSubtitle ? 396 : 336,
+                height: 22
+            )
+            checkbox.toolTip = isSubtitle
+                ? "原文和译文保存为两个时间轴一致的字幕文件"
+                : "取消勾选则只导出原文"
             let defaults = UserDefaults.standard
             let include = defaults.object(
-                forKey: "export.includeTranslation"
+                forKey: includeTranslationKey
             ) as? Bool ?? true
             checkbox.state = include ? .on : .off
             container.addSubview(checkbox)
@@ -655,19 +745,56 @@ final class AppModel: ObservableObject {
         if translationCheckbox != nil {
             UserDefaults.standard.set(
                 includeTranslation,
-                forKey: "export.includeTranslation"
+                forKey: includeTranslationKey
             )
+        }
+        let maxChars = boundedInteger(
+            charsField?.stringValue,
+            fallback: defaultMaxChars,
+            range: 50...200
+        )
+        let maxWords = boundedInteger(
+            wordsField?.stringValue,
+            fallback: defaultMaxWords,
+            range: 4...20
+        )
+        if isSubtitle {
+            UserDefaults.standard.set(maxChars, forKey: "subtitle.maxChars")
+            UserDefaults.standard.set(maxWords, forKey: "subtitle.maxWords")
         }
         return ExportDestination(
             url: url,
-            includeTranslation: includeTranslation
+            includeTranslation: includeTranslation,
+            maxChars: maxChars,
+            maxWords: maxWords
         )
     }
 
-    func writeExport(_ data: Data, to url: URL) throws {
+    private func boundedInteger(
+        _ text: String?,
+        fallback: Int,
+        range: ClosedRange<Int>
+    ) -> Int {
+        guard let text, let value = Int(text.trimmingCharacters(in: .whitespaces)) else {
+            return fallback
+        }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
+    func writeExport(
+        _ data: Data,
+        to url: URL,
+        openFinder: Bool = true
+    ) throws {
         try data.write(to: url, options: .atomic)
-        // Open Finder at the exported file after every format (Word, SRT,
-        // Markdown, VTT) so the destination is immediately visible.
+        if openFinder {
+            openExportFolder(url)
+        }
+    }
+
+    func openExportFolder(_ url: URL) {
+        // Open Finder at the exported file after every format so the
+        // destination is immediately visible.
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 }

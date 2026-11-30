@@ -40,8 +40,10 @@ class TranslationExportTests(unittest.TestCase):
         job = translated_job()
         srt = render_srt(job)
         vtt = render_vtt(job)
-        self.assertIn("Original approved text.\nTranslated approved text.", srt)
-        self.assertIn("Original approved text.\nTranslated approved text.", vtt)
+        self.assertIn("Original approved text\nTranslated approved text", srt)
+        self.assertIn("Original approved text\nTranslated approved text", vtt)
+        self.assertNotIn("Original approved text.\n", srt)
+        self.assertNotIn("Translated approved text.", srt)
 
     def test_write_exports_includes_translation_in_all_files(self):
         job = translated_job()
@@ -53,8 +55,10 @@ class TranslationExportTests(unittest.TestCase):
             srt = (folder / files["srt"]).read_text(encoding="utf-8")
             vtt = (folder / files["vtt"]).read_text(encoding="utf-8")
             self.assertIn("Translated approved text.", markdown)
-            self.assertIn("Translated approved text.", srt)
-            self.assertIn("Translated approved text.", vtt)
+            self.assertIn("Translated approved text", srt)
+            self.assertIn("Translated approved text", vtt)
+            self.assertNotIn("Translated approved text.", srt)
+            self.assertNotIn("Translated approved text.", vtt)
 
             document = Document(str(folder / files["docx"]))
             word_text = "\n".join(

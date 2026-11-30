@@ -6,6 +6,8 @@ struct SettingsView: View {
     @AppStorage("aiCorrectionDefault") private var aiCorrectionDefault = true
     @AppStorage("chaptersDefault") private var chaptersDefault = true
     @AppStorage("glossaryDefault") private var glossaryDefault = false
+    @AppStorage("subtitle.maxWords") private var subtitleMaxWords = 10
+    @AppStorage("subtitle.maxChars") private var subtitleMaxChars = 70
     @AppStorage("deepseek.keyRevision") private var keyRevision = 0
 
     @State private var apiKey = ""
@@ -71,10 +73,26 @@ struct SettingsView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+
+            Section("字幕导出") {
+                Stepper(
+                    "每行最多英文字符：\(subtitleMaxChars)",
+                    value: $subtitleMaxChars,
+                    in: 50...100
+                )
+                Stepper(
+                    "每行最多英文单词：\(subtitleMaxWords)",
+                    value: $subtitleMaxWords,
+                    in: 4...20
+                )
+                Text("导出 SRT / VTT 时使用 AI 按语义分行，尽量每行不超过该字符数和单词数，避免只有几个词的碎行；AI 不可用时回退到规则分行。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .padding(20)
-        .frame(width: 560, height: 470)
+        .frame(width: 560, height: 600)
         .onAppear {
             apiKey = KeychainStore.load(account: KeychainStore.deepSeekAccount)
             loadedApiKey = apiKey

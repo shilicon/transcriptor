@@ -191,6 +191,13 @@ struct ResegmentPayload: Codable {
     }
 }
 
+struct DualSubtitleExport: Codable {
+    var format: String
+    var language: String
+    var original: String
+    var translation: String
+}
+
 struct TranslatePayload: Codable {
     var targetLanguage: String
     var apiKey: String

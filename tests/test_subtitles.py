@@ -74,7 +74,8 @@ class SubtitleExportTests(unittest.TestCase):
     def test_srt_format(self):
         text = render_srt(sample_job())
         self.assertIn("1\n00:00:00,000 --> 00:00:02,500", text)
-        self.assertIn("第一句话。", text)
+        self.assertIn("第一句话", text)
+        self.assertNotIn("第一句话。", text)
         self.assertIn("2\n00:00:02,500 --> 00:00:05,000", text)
         self.assertTrue(text.endswith("\n"))
 
@@ -82,7 +83,23 @@ class SubtitleExportTests(unittest.TestCase):
         text = render_vtt(sample_job())
         self.assertTrue(text.startswith("WEBVTT\n"))
         self.assertIn("00:00:00.000 --> 00:00:02.500", text)
-        self.assertIn("第一句话。", text)
+        self.assertIn("第一句话", text)
+        self.assertNotIn("第一句话。", text)
+
+    def test_trailing_soft_punctuation_is_removed_but_questions_survive(self):
+        job = sample_job()
+        job["segments"] = [
+            {"start": 0.0, "end": 1.0, "text": "tracks,", "speaker_id": "S1"},
+            {"start": 1.0, "end": 2.0, "text": "2026.", "speaker_id": "S1"},
+            {"start": 2.0, "end": 3.0, "text": "Why?", "speaker_id": "S1"},
+        ]
+        job["paragraphs"] = []
+        text = render_srt(job)
+        self.assertIn("tracks", text)
+        self.assertIn("2026", text)
+        self.assertIn("Why?", text)
+        self.assertNotIn("tracks,", text)
+        self.assertNotIn("2026.", text)
 
     def test_fallback_to_paragraphs(self):
         job = sample_job()

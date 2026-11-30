@@ -204,7 +204,11 @@ struct APIClient {
         _ id: String,
         extension ext: String,
         includeTranslation: Bool,
-        translationLanguage: String?
+        translationLanguage: String?,
+        smartSubtitles: Bool = false,
+        maxWords: Int? = nil,
+        maxChars: Int? = nil,
+        apiKey: String? = nil
     ) async throws -> Data {
         var queryItems = [
             URLQueryItem(
@@ -222,14 +226,76 @@ struct APIClient {
                 )
             )
         }
-        let req = request(
+        if smartSubtitles {
+            queryItems.append(
+                URLQueryItem(name: "smart_subtitles", value: "true")
+            )
+            if let maxWords {
+                queryItems.append(
+                    URLQueryItem(name: "max_words", value: String(maxWords))
+                )
+            }
+            if let maxChars {
+                queryItems.append(
+                    URLQueryItem(name: "max_chars", value: String(maxChars))
+                )
+            }
+        }
+        var req = request(
             path: "jobs/\(id)/export.\(ext)",
-            timeout: 120,
+            timeout: 300,
             queryItems: queryItems
         )
+        if smartSubtitles,
+           let apiKey,
+           !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            req.setValue(
+                apiKey,
+                forHTTPHeaderField: "X-Transcriptor-DeepSeek-Key"
+            )
+        }
         let (data, response) = try await URLSession.shared.data(for: req)
         try check(response, data)
         return data
+    }
+
+    func exportDualSubtitles(
+        _ id: String,
+        format: String,
+        translationLanguage: String,
+        smartSubtitles: Bool,
+        maxWords: Int,
+        maxChars: Int,
+        apiKey: String?
+    ) async throws -> DualSubtitleExport {
+        let queryItems = [
+            URLQueryItem(name: "subtitle_format", value: format),
+            URLQueryItem(
+                name: "translation_language",
+                value: translationLanguage
+            ),
+            URLQueryItem(
+                name: "smart_subtitles",
+                value: smartSubtitles ? "true" : "false"
+            ),
+            URLQueryItem(name: "max_words", value: String(maxWords)),
+            URLQueryItem(name: "max_chars", value: String(maxChars)),
+        ]
+        var req = request(
+            path: "jobs/\(id)/subtitles/dual",
+            timeout: 300,
+            queryItems: queryItems
+        )
+        if let apiKey,
+           !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            req.setValue(
+                apiKey,
+                forHTTPHeaderField: "X-Transcriptor-DeepSeek-Key"
+            )
+        }
+        let (data, response) = try await URLSession.shared.data(for: req)
+        try check(response, data)
+        return try decoder.decode(DualSubtitleExport.self, from: data)
     }
 
     func createJob(

@@ -46,8 +46,19 @@ from .job_setup import validate_job_options
 from .pipeline import run_pipeline
 from .secrets import pop_job_secrets, set_job_secret
 from .segmentation import SegmentationError, semantic_paragraph_breaks
-from .subtitles import sync_subtitle_segments
-from .translation import TranslationError, translate_paragraphs
+from .subtitle_ai import smart_subtitle_lines
+from .subtitles import (
+    export_subtitle_lines,
+    render_srt,
+    render_vtt,
+    split_bilingual_lines,
+    sync_subtitle_segments,
+)
+from .translation import (
+    TranslationError,
+    translate_paragraphs,
+    translation_languages,
+)
 from .utils import (
     JobDataError,
     JobDeletedError,
@@ -1011,7 +1022,21 @@ def _prepare_export(
     extension: str,
     include_translation: bool = True,
     translation_language: str | None = None,
+    smart_subtitles: bool = False,
+    max_words: int = 10,
+    max_chars: int = 70,
+    api_key: str = "",
 ) -> tuple[dict[str, Any], Path]:
+    if not 1 <= max_words <= 50:
+        raise HTTPException(
+            status_code=400,
+            detail="每行字幕单词数需在 1–50 之间。",
+        )
+    if not 50 <= max_chars <= 200:
+        raise HTTPException(
+            status_code=400,
+            detail="每行字幕字符数需在 50–200 之间。",
+        )
     with job_lock(job_id):
         job = _require_job(job_id)
         _require_done(job)
@@ -1034,8 +1059,29 @@ def _prepare_export(
                 )
             export_job = copy.deepcopy(job)
             export_job["translations"] = {language: entry}
+        subtitle_lines = None
+        if smart_subtitles and extension in {"srt", "vtt"}:
+            settings = export_job.get("settings") or {}
+            subtitle_lines = smart_subtitle_lines(
+                export_job,
+                max_words=max_words,
+                max_chars=max_chars,
+                api_key=api_key,
+                base_url=(
+                    settings.get("deepseek_base_url")
+                    or DEFAULT_DEEPSEEK_BASE_URL
+                ),
+                model=(
+                    settings.get("deepseek_model")
+                    or DEFAULT_DEEPSEEK_MODEL
+                ),
+            )
         try:
-            write_exports(export_job, job_dir(job_id))
+            write_exports(
+                export_job,
+                job_dir(job_id),
+                subtitle_lines=subtitle_lines,
+            )
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"导出失败：{exc}") from exc
     path = job_dir(job_id) / f"transcript.{extension}"
@@ -1083,12 +1129,23 @@ def export_srt(
     job_id: str,
     include_translation: bool = True,
     translation_language: str | None = None,
+    smart_subtitles: bool = False,
+    max_words: int = 10,
+    max_chars: int = 70,
+    deepseek_api_key: str | None = Header(
+        default=None,
+        alias="X-Transcriptor-DeepSeek-Key",
+    ),
 ) -> FileResponse:
     job, path = _prepare_export(
         job_id,
         "srt",
         include_translation,
         translation_language,
+        smart_subtitles=smart_subtitles,
+        max_words=max_words,
+        max_chars=max_chars,
+        api_key=deepseek_api_key or "",
     )
     filename = f"{slugify(job.get('title') or '访谈逐字稿')}.srt"
     return FileResponse(str(path), media_type="application/x-subrip", filename=filename)
@@ -1099,15 +1156,115 @@ def export_vtt(
     job_id: str,
     include_translation: bool = True,
     translation_language: str | None = None,
+    smart_subtitles: bool = False,
+    max_words: int = 10,
+    max_chars: int = 70,
+    deepseek_api_key: str | None = Header(
+        default=None,
+        alias="X-Transcriptor-DeepSeek-Key",
+    ),
 ) -> FileResponse:
     job, path = _prepare_export(
         job_id,
         "vtt",
         include_translation,
         translation_language,
+        smart_subtitles=smart_subtitles,
+        max_words=max_words,
+        max_chars=max_chars,
+        api_key=deepseek_api_key or "",
     )
     filename = f"{slugify(job.get('title') or '访谈逐字稿')}.vtt"
     return FileResponse(str(path), media_type="text/vtt", filename=filename)
+
+
+@app.get("/api/jobs/{job_id}/subtitles/dual")
+def export_dual_subtitles(
+    job_id: str,
+    subtitle_format: str = "srt",
+    translation_language: str | None = None,
+    smart_subtitles: bool = True,
+    max_words: int = 10,
+    max_chars: int = 70,
+    deepseek_api_key: str | None = Header(
+        default=None,
+        alias="X-Transcriptor-DeepSeek-Key",
+    ),
+) -> dict[str, str]:
+    if subtitle_format not in {"srt", "vtt"}:
+        raise HTTPException(status_code=400, detail="字幕格式必须是 srt 或 vtt。")
+    if not 1 <= max_words <= 50:
+        raise HTTPException(
+            status_code=400,
+            detail="每行字幕单词数需在 1–50 之间。",
+        )
+    if not 50 <= max_chars <= 200:
+        raise HTTPException(
+            status_code=400,
+            detail="每行字幕字符数需在 50–200 之间。",
+        )
+
+    with job_lock(job_id):
+        job = _require_job(job_id)
+        _require_done(job)
+        translations = job.get("translations")
+        language = (translation_language or "").strip()
+        if not language:
+            available = translation_languages(job)
+            if not available:
+                raise HTTPException(status_code=400, detail="任务没有可用译文。")
+            language = available[0]
+        entry = (
+            translations.get(language)
+            if isinstance(translations, dict)
+            else None
+        )
+        if not isinstance(entry, dict):
+            raise HTTPException(
+                status_code=400,
+                detail=f"没有“{language}”译文，无法导出。",
+            )
+        export_job = copy.deepcopy(job)
+        export_job["translations"] = {language: entry}
+        settings = export_job.get("settings") or {}
+        base_url = (
+            settings.get("deepseek_base_url")
+            or DEFAULT_DEEPSEEK_BASE_URL
+        )
+        model = (
+            settings.get("deepseek_model")
+            or DEFAULT_DEEPSEEK_MODEL
+        )
+
+    if smart_subtitles:
+        lines = smart_subtitle_lines(
+            export_job,
+            max_words=max_words,
+            max_chars=max_chars,
+            api_key=deepseek_api_key or "",
+            base_url=base_url,
+            model=model,
+        )
+    else:
+        lines = export_subtitle_lines(export_job)
+    original_lines, translated_lines = split_bilingual_lines(lines)
+    if not original_lines:
+        raise HTTPException(status_code=400, detail="没有可导出的字幕文本。")
+    if not translated_lines:
+        raise HTTPException(status_code=400, detail="没有可导出的译文字幕。")
+
+    if subtitle_format == "srt":
+        original = render_srt(export_job, lines=original_lines)
+        translated = render_srt(export_job, lines=translated_lines)
+    else:
+        original = render_vtt(export_job, lines=original_lines)
+        translated = render_vtt(export_job, lines=translated_lines)
+    return {
+        "format": subtitle_format,
+        "language": language,
+        "original": original,
+        "translation": translated,
+    }
 
 
 @app.get("/")

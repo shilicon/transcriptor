@@ -281,7 +281,11 @@ def _atomic_write_docx(job: dict[str, Any], path: Path) -> None:
             os.unlink(tmp_name)
 
 
-def write_exports(job: dict[str, Any], folder: Path) -> dict[str, str]:
+def write_exports(
+    job: dict[str, Any],
+    folder: Path,
+    subtitle_lines: list[tuple[float, float, str, str]] | None = None,
+) -> dict[str, str]:
     folder.mkdir(parents=True, exist_ok=True)
     md_path = folder / "transcript.md"
     docx_path = folder / "transcript.docx"
@@ -290,8 +294,8 @@ def write_exports(job: dict[str, Any], folder: Path) -> dict[str, str]:
 
     _atomic_write_text(md_path, render_markdown(job))
     _atomic_write_docx(job, docx_path)
-    _atomic_write_text(srt_path, render_srt(job))
-    _atomic_write_text(vtt_path, render_vtt(job))
+    _atomic_write_text(srt_path, render_srt(job, lines=subtitle_lines))
+    _atomic_write_text(vtt_path, render_vtt(job, lines=subtitle_lines))
 
     return {
         "md": md_path.name,

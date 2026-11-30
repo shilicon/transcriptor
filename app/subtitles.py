@@ -8,6 +8,10 @@ from .translation import translation_languages, translation_texts
 MAX_SUBTITLE_CHARS = 42
 BREAK_CHARS = "，。！？；、,.!?;:： "
 _EPSILON = 0.01
+# Subtitles are split at sentence fragments; terminal commas/periods make the
+# resulting cues look unfinished.  Keep ?! because they carry meaning, and
+# keep closing quotes while removing punctuation immediately inside them.
+_TRAILING_SOFT_PUNCT = re.compile(r"([,，.。;；:：、…]+)([\"'”’)\]]*)$")
 
 
 def _clean(text: Any) -> str:
@@ -15,11 +19,12 @@ def _clean(text: Any) -> str:
 
 
 def _clean_multiline(text: Any) -> str:
-    return "\n".join(
-        line
-        for line in (_clean(part) for part in str(text or "").splitlines())
-        if line
-    )
+    lines = []
+    for part in str(text or "").splitlines():
+        line = _TRAILING_SOFT_PUNCT.sub(r"\2", _clean(part)).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def _split_text(text: str, max_chars: int = MAX_SUBTITLE_CHARS) -> list[str]:
@@ -270,8 +275,82 @@ def _speaker_name(job: dict[str, Any], speaker_id: str) -> str:
     return ""
 
 
-def render_srt(job: dict[str, Any], include_speakers: bool = False) -> str:
-    lines = _bilingual_subtitle_lines(job) or subtitle_lines(job)
+def export_subtitle_lines(job: dict[str, Any]) -> list[tuple[float, float, str, str]]:
+    return _bilingual_subtitle_lines(job) or subtitle_lines(job)
+
+
+def split_subtitle_units(
+    lines: list[tuple[float, float, str, str]],
+    max_chars: int = MAX_SUBTITLE_CHARS,
+) -> list[tuple[float, float, str, str]]:
+    """Split long cue text (and translations) into smaller aligned units."""
+    units: list[tuple[float, float, str, str]] = []
+    for start, end, text, speaker_id in lines:
+        rows = [row.strip() for row in str(text or "").split("\n")]
+        original = rows[0] if rows else ""
+        chunks = _split_text(original, max_chars)
+        if len(chunks) <= 1:
+            units.append((start, end, text, speaker_id))
+            continue
+        weights = [max(1, len(chunk)) for chunk in chunks]
+        row_chunks = [chunks]
+        row_chunks.extend(
+            _split_by_weights(row, weights) if row else [""] * len(chunks)
+            for row in rows[1:]
+        )
+        total = sum(weights) or len(chunks)
+        cursor = float(start)
+        consumed = 0
+        for index in range(len(chunks)):
+            consumed += weights[index]
+            if index == len(chunks) - 1:
+                chunk_end = float(end)
+            else:
+                chunk_end = float(start) + (
+                    float(end) - float(start)
+                ) * consumed / total
+            parts = [
+                row[index].strip()
+                for row in row_chunks
+                if index < len(row) and row[index].strip()
+            ]
+            if parts:
+                units.append(
+                    (cursor, chunk_end, "\n".join(parts), speaker_id)
+                )
+            cursor = chunk_end
+    return units
+
+
+def split_bilingual_lines(
+    lines: list[tuple[float, float, str, str]],
+) -> tuple[
+    list[tuple[float, float, str, str]],
+    list[tuple[float, float, str, str]],
+]:
+    """Split the same cue plan into original and translated subtitle tracks."""
+    original: list[tuple[float, float, str, str]] = []
+    translated: list[tuple[float, float, str, str]] = []
+    for start, end, text, speaker_id in lines:
+        rows = str(text or "").split("\n")
+        original_text = rows[0].strip()
+        if original_text:
+            original.append((start, end, original_text, speaker_id))
+        translation_text = "\n".join(
+            row.strip() for row in rows[1:] if row.strip()
+        ).strip()
+        if translation_text:
+            translated.append((start, end, translation_text, speaker_id))
+    return original, translated
+
+
+def render_srt(
+    job: dict[str, Any],
+    include_speakers: bool = False,
+    lines: list[tuple[float, float, str, str]] | None = None,
+) -> str:
+    if lines is None:
+        lines = export_subtitle_lines(job)
     output: list[str] = []
     index = 1
     for start, end, text, speaker_id in lines:
@@ -294,11 +373,15 @@ def render_srt(job: dict[str, Any], include_speakers: bool = False) -> str:
     return "\n".join(output).strip() + ("\n" if output else "")
 
 
-def render_vtt(job: dict[str, Any], include_speakers: bool = False) -> str:
+def render_vtt(
+    job: dict[str, Any],
+    include_speakers: bool = False,
+    lines: list[tuple[float, float, str, str]] | None = None,
+) -> str:
+    if lines is None:
+        lines = export_subtitle_lines(job)
     output: list[str] = ["WEBVTT", ""]
-    for start, end, text, speaker_id in (
-        _bilingual_subtitle_lines(job) or subtitle_lines(job)
-    ):
+    for start, end, text, speaker_id in lines:
         text = _clean_multiline(text)
         if not text:
             continue
