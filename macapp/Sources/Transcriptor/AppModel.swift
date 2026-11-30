@@ -666,5 +666,8 @@ final class AppModel: ObservableObject {
 
     func writeExport(_ data: Data, to url: URL) throws {
         try data.write(to: url, options: .atomic)
+        // Open Finder at the exported file after every format (Word, SRT,
+        // Markdown, VTT) so the destination is immediately visible.
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 }
