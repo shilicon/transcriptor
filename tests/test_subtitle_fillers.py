@@ -158,17 +158,16 @@ class FillerCleanupTests(unittest.TestCase):
         self.assertEqual([line[2] for line in lines], ["We ship", "chips."])
         self.assertEqual([line[:2] for line in lines], [(0, 1), (2, 3)])
 
-    def test_translation_survives_even_when_whole_source_is_removed(self):
+    def test_removed_fillers_never_leave_orphan_translations(self):
         source = [(0, 1, "We ship.\n我们生产。", "S1"),
                   (1, 2, "Um.\n已有译文。", "S1"),
                   (2, 3, "They test.\n他们测试。", "S1")]
         with patch.object(ai, "export_subtitle_lines", return_value=source):
             lines, report, _ = self.run_cleanup({})
         original, translated = split_bilingual_lines(lines)
-        self.assertEqual([line[2] for line in original], ["We ship.", "They test."])
-        self.assertEqual("".join(line[2] for line in translated), "我们生产。已有译文。他们测试。")
-        self.assertEqual(translated[1][:2], (1, 2))
-        self.assertIn("译文保留原样", report["message"])
+        self.assertEqual(" ".join(line[2] for line in original), "We ship. They test.")
+        self.assertEqual(translated, [])
+        self.assertFalse(any(line[:2] == (1, 2) for line in lines))
 
     def test_failed_batch_does_not_undo_other_batches(self):
         job = {"segments": [
@@ -201,6 +200,10 @@ class FillerExportTests(unittest.TestCase):
             def request(system, body, *args, **kw):
                 if body["task"] == "remove_fillers":
                     return {"decisions": [{"id": c["id"], "remove": True} for c in body["candidates"]]}
+                if body["task"] in {"translate_subtitles", "review_subtitle_translation"}:
+                    self.assertTrue(all("Um" not in c["original"] for c in body["cues"]))
+                    return {"translations": [{"id": c["id"], "text": "我们生产芯片", "aligned": True}
+                                             for c in body["cues"]]}
                 return {"cues": [s["text"] for s in body["sections"]]}
             with patch.object(ai, "_request_json", side_effect=request), TestClient(
                 main.app, base_url="http://127.0.0.1:8765",

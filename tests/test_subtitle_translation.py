@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import copy
+import re
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app import main, security, subtitle_ai, subtitle_translation as translation
+from app.subtitles import render_srt, render_vtt
+from app.utils import load_job, save_job
+from tests.support import isolated_jobs_dir, make_job
+
+
+class SubtitleTranslationTests(unittest.TestCase):
+    def test_review_corrects_meaning_at_final_cue_ids_and_preserves_times(self):
+        lines = [(4.8, 7.152, "But I thought it was very interesting", "S1"),
+                 (7.152, 9, "in 2026", "S1"),
+                 (158.802, 161.78, "but they are built beyond chips", "S2")]
+        expected = ["但我觉得这非常有意思", "在2026年", "但其构建范围超越了芯片"]
+        calls, stages, report = [], [], {}
+
+        def request(system, body, *args, **kwargs):
+            calls.append(copy.deepcopy(body))
+            self.assertEqual([c["original"] for c in body["cues"]], [line[2] for line in lines])
+            self.assertEqual([c["speaker"] for c in body["cues"]], ["S1", "S1", "S2"])
+            if body["task"] == "translate_subtitles":
+                return {"translations": [{"id": 1, "text": "2026，但我觉得很有意思"},
+                                         {"id": 2, "text": "在2026年"},
+                                         {"id": 3, "text": "但它们是芯片"}]}
+            self.assertIn("2026", body["cues"][0]["translation"])
+            return {"translations": [{"id": i + 1, "text": expected[i], "aligned": True}
+                                     for i in reversed(range(3))]}
+
+        with patch.object(subtitle_ai, "_request_json", side_effect=request):
+            result = translation.translate_subtitle_lines(lines, "简体中文", api_key="synthetic",
+                                                          on_progress=stages.append, report=report)
+        self.assertEqual([line[2] for line in result], expected)
+        self.assertEqual([(s, e, who) for s, e, _, who in lines],
+                         [(s, e, who) for s, e, _, who in result])
+        self.assertEqual(stages, ["translating_subtitles", "reviewing_subtitle_translation"])
+        self.assertEqual(report["subtitle_translations"][0]["cue_count"], 3)
+        for renderer in (render_srt, render_vtt):
+            original, translated = renderer({}, lines=lines), renderer({}, lines=result)
+            self.assertEqual([x for x in original.splitlines() if "-->" in x],
+                             [x for x in translated.splitlines() if "-->" in x])
+            self.assertEqual(translated.count("-->"), 3)
+
+    def test_invalid_or_unaligned_responses_never_produce_partial_translation(self):
+        lines = [(0, 1, "In 2026", "S1"), (1, 2, "we grew", "S1")]
+        good = [{"id": 1, "text": "在2026年", "aligned": True},
+                {"id": 2, "text": "我们增长了", "aligned": True}]
+        invalid = [None, {}, {"translations": []}, {"translations": good[:1]},
+                   {"translations": good + good[:1]}]
+        for field, value in [("id", True), ("id", "1"), ("id", 99), ("text", ""),
+                             ("text", None), ("text", "。"), ("text", "_"), ("text", "二〇二六年"),
+                             ("text", "2026" + "字" * 80), ("aligned", False), ("aligned", "true")]:
+            altered = copy.deepcopy(good)
+            altered[0][field] = value
+            invalid.append({"translations": altered})
+        for bad in invalid:
+            with self.subTest(bad=bad):
+                def request(system, body, *args, **kwargs):
+                    return {"translations": good} if body["task"] == "translate_subtitles" else bad
+                with patch.object(subtitle_ai, "_request_json", side_effect=request):
+                    with self.assertRaises(translation.SubtitleTranslationError):
+                        translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic")
+
+    def test_failed_translation_retries_only_its_batch_with_feedback(self):
+        calls = []
+        def request(system, body, *args, **kwargs):
+            calls.append(copy.deepcopy(body))
+            if len(calls) == 1:
+                return {"translations": []}
+            return {"translations": [{"id": 1, "text": "你好", "aligned": True}]}
+        with patch.object(subtitle_ai, "_request_json", side_effect=request):
+            translation.translate_subtitle_lines([(0, 1, "Hello", "S1")], "Chinese", api_key="synthetic")
+        self.assertEqual(len(calls), 3)
+        self.assertIn("previous_error", calls[1])
+
+    def test_context_crosses_batches_but_only_requested_ids_are_returned(self):
+        lines = [(i, i + 1, f"Sentence {i}", "S1") for i in range(6)]
+        calls = []
+        def request(system, body, *args, **kwargs):
+            calls.append(copy.deepcopy(body))
+            if body["task"] == "review_subtitle_translation":
+                self.assertEqual(sum(c["task"] == "translate_subtitles" for c in calls), 3)
+            return {"translations": [{"id": c["id"], "text": c["original"], "aligned": True}
+                                     for c in reversed(body["cues"])]}
+        with patch.object(translation, "MAX_BATCH_CUES", 2), patch.object(subtitle_ai, "_request_json", side_effect=request):
+            result = translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic")
+        self.assertEqual(result, lines)
+        middle = next(c for c in calls if c["task"] == "translate_subtitles" and c["cues"][0]["id"] == 3)
+        self.assertEqual([c["id"] for c in middle["context"]["before"]], [1, 2])
+        self.assertEqual([c["id"] for c in middle["context"]["after"]], [5, 6])
+
+    def test_missing_key_deadline_and_request_failures_are_explicit(self):
+        lines = [(0, 1, "Hello", "S1")]
+        with patch.object(subtitle_ai, "_request_json") as request:
+            for options in ({"api_key": ""}, {"api_key": "synthetic", "deadline": 0}):
+                with self.assertRaises(translation.SubtitleTranslationError):
+                    translation.translate_subtitle_lines(lines, "Chinese", **options)
+            request.assert_not_called()
+        with patch.object(subtitle_ai, "_request_json", side_effect=subtitle_ai.SubtitleAIError("测试超时")):
+            with self.assertRaisesRegex(translation.SubtitleTranslationError, "测试超时"):
+                translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic")
+
+
+class SubtitleTranslationExportTests(unittest.TestCase):
+    def test_failed_translation_or_review_blocks_all_formats_and_preserves_files(self):
+        with isolated_jobs_dir() as (_, jobs), TestClient(main.app, base_url="http://127.0.0.1:8765") as client:
+            job = make_job("alignment")
+            job["translations"] = {"Chinese": {"texts": {"p0001": "旧的段落译文"}}}
+            save_job(job)
+            before = load_job(job["id"])
+            folder = jobs / job["id"]
+            old_file = folder / "transcript.srt"
+            old_file.write_text("existing file")
+            auth = {security.SESSION_HEADER: security.TOKEN, "X-Transcriptor-DeepSeek-Key": "synthetic"}
+            for failure in ("translate_subtitles", "review_subtitle_translation"):
+                def request(system, body, *args, **kwargs):
+                    if body["task"] == failure:
+                        return {"translations": []}
+                    return {"translations": [{"id": c["id"], "text": "新的译文", "aligned": True} for c in body["cues"]]}
+                with patch.object(subtitle_ai, "_request_json", side_effect=request):
+                    for path in ("export.srt", "export.vtt", "subtitles/dual"):
+                        response = client.get(f"/api/jobs/alignment/{path}", params={"smart_subtitles": "false"}, headers=auth)
+                        self.assertEqual(response.status_code, 502, response.text)
+                        self.assertIn("未完成", response.json()["detail"])
+                        self.assertEqual(old_file.read_text(), "existing file")
+                        self.assertFalse((folder / "transcript.vtt").exists())
+                        self.assertEqual(load_job(job["id"]), before)
+
+    def test_translation_only_exports_pair_every_cue_without_smart_segmentation(self):
+        with isolated_jobs_dir(), TestClient(main.app, base_url="http://127.0.0.1:8765") as client:
+            job = make_job("paired", text="But they are built beyond chips. This is a broader system.")
+            job["translations"] = {"Chinese": {"texts": {"p0001": "旧的错误译文"}}}
+            save_job(job)
+            def request(system, body, *args, **kwargs):
+                self.assertIn(body["task"], {"translate_subtitles", "review_subtitle_translation"})
+                return {"translations": [{"id": c["id"], "text": f"字幕{c['id']}", "aligned": True} for c in body["cues"]]}
+            auth = {security.SESSION_HEADER: security.TOKEN, "X-Transcriptor-DeepSeek-Key": "synthetic"}
+            with patch.object(subtitle_ai, "_request_json", side_effect=request):
+                for ext in ("srt", "vtt"):
+                    dual = client.get("/api/jobs/paired/subtitles/dual", params={"smart_subtitles": "false", "subtitle_format": ext}, headers=auth)
+                    self.assertEqual(dual.status_code, 200, dual.text)
+                    data = dual.json()
+                    timestamps = lambda text: [s for s in text.splitlines() if "-->" in s]
+                    self.assertEqual(timestamps(data["original"]), timestamps(data["translation"]))
+                    self.assertEqual(len(re.findall("字幕", data["translation"])), len(timestamps(data["original"])))
+                    single = client.get(f"/api/jobs/paired/export.{ext}", headers=auth)
+                    self.assertEqual(single.status_code, 200, single.text)
+                    self.assertEqual(timestamps(single.text), timestamps(data["original"]))
+                    self.assertNotIn("旧的错误译文", single.text)
+            with patch.object(subtitle_ai, "_request_json") as request:
+                original = client.get("/api/jobs/paired/export.srt?include_translation=false", headers=auth)
+                self.assertEqual(original.status_code, 200)
+                request.assert_not_called()
+
+    def test_concurrent_job_edit_rejects_stale_dual_result(self):
+        with isolated_jobs_dir(), TestClient(main.app, base_url="http://127.0.0.1:8765") as client:
+            job = make_job("changed")
+            job["translations"] = {"Chinese": {"texts": {"p0001": "旧译文"}}}
+            save_job(job)
+            def translate(lines, *args, **kwargs):
+                changed = copy.deepcopy(job)
+                changed["title"] = "Edited during export"
+                save_job(changed)
+                return [(s, e, "新译文", who) for s, e, _, who in lines]
+            with patch.object(main, "translate_subtitle_lines", side_effect=translate):
+                result = client.get("/api/jobs/changed/subtitles/dual?smart_subtitles=false", headers={security.SESSION_HEADER: security.TOKEN})
+            self.assertEqual(result.status_code, 409)
+            self.assertEqual(load_job(job["id"])["title"], "Edited during export")
+
+
+if __name__ == "__main__":
+    unittest.main()

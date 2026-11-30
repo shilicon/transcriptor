@@ -378,8 +378,8 @@ function renderJob(job, options = {}) {
   if (done) {
     $("#dl-md").href = `/api/jobs/${encodeURIComponent(job.id)}/export.md`;
     $("#dl-docx").href = `/api/jobs/${encodeURIComponent(job.id)}/export.docx`;
-    $("#dl-srt").href = `/api/jobs/${encodeURIComponent(job.id)}/export.srt`;
-    $("#dl-vtt").href = `/api/jobs/${encodeURIComponent(job.id)}/export.vtt`;
+    $("#dl-srt").href = `/api/jobs/${encodeURIComponent(job.id)}/export.srt?include_translation=false`;
+    $("#dl-vtt").href = `/api/jobs/${encodeURIComponent(job.id)}/export.vtt?include_translation=false`;
     renderSpeakers(job, { force: options.forceSpeakers === true });
     if (!state.editing) renderTranscript(job);
     setEditingUI();

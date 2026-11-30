@@ -353,15 +353,15 @@ class SmartSubtitleTests(unittest.TestCase):
         self.assertTrue(all(len(line[2]) <= 50 for line in result))
         self.assertEqual("".join(line[2].replace(" ", "") for line in result), f"Thisis{token}done.")
 
-    def test_translations_split_after_final_plan_without_losing_text(self):
+    def test_final_plan_ignores_saved_paragraph_translations(self):
         job = make_job("translated", text="Alpha beta gamma. Delta epsilon zeta.")
         translated = "第一段完整翻译。第二段完整翻译。"
         job["translations"] = {"Chinese": {"texts": {"p0001": translated}}}
         _, lines, report = self._run(job, responses=[cue_plan([3], job)])
         original, translation = main.split_bilingual_lines(lines)
         self.assertEqual(report["mode"], "ai")
-        self.assertEqual([line[:2] for line in original], [line[:2] for line in translation])
-        self.assertEqual("".join(line[2] for line in translation), translated)
+        self.assertEqual(translation, [])
+        self.assertEqual(len(original), 2)
         self.assertEqual(" ".join(line[2] for line in original), job["segments"][0]["text"])
 
     def test_cjk_source_is_not_sent_to_ai_and_reports_skip(self):
@@ -387,11 +387,13 @@ class DualSubtitleExportTests(unittest.TestCase):
             def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report, remove_fillers=False, on_progress=None):
                 report.update(mode="partial", message="部分使用规则分行。")
                 return [
-                    (0.0, 1.0, "Hello\n你好", "S1"),
-                    (1.0, 2.0, "World\n世界", "S1"),
+                    (0.0, 1.0, "Hello", "S1"),
+                    (1.0, 2.0, "World", "S1"),
                 ]
 
-            with patch.object(main, "smart_subtitle_lines", side_effect=fake_lines):
+            with (patch.object(main, "smart_subtitle_lines", side_effect=fake_lines),
+                  patch.object(main, "translate_subtitle_lines", return_value=[
+                      (0.0, 1.0, "你好", "S1"), (1.0, 2.0, "世界", "S1")])):
                 with TestClient(
                     main.app,
                     base_url="http://127.0.0.1:8765",
@@ -459,7 +461,9 @@ class SmartSubtitleExportTests(unittest.TestCase):
                 worker.join()
                 return [(0.0, 1.0, "Stale text.", "S1")]
 
-            with patch.object(main, "smart_subtitle_lines", side_effect=fake_lines):
+            with (patch.object(main, "smart_subtitle_lines", side_effect=fake_lines),
+                  patch.object(main, "translate_subtitle_lines", return_value=[
+                      (0.0, 1.0, "你好", "S1"), (1.0, 2.0, "世界", "S1")])):
                 with TestClient(main.app, base_url="http://127.0.0.1:8765") as client:
                     response = client.get(
                         f"/api/jobs/{job_id}/export.srt",
@@ -502,7 +506,9 @@ class SmartSubtitleExportTests(unittest.TestCase):
                     (3.0, 6.0, "four five six", "S1"),
                 ]
 
-            with patch.object(main, "smart_subtitle_lines", side_effect=fake_lines):
+            with (patch.object(main, "smart_subtitle_lines", side_effect=fake_lines),
+                  patch.object(main, "translate_subtitle_lines", return_value=[
+                      (0.0, 1.0, "你好", "S1"), (1.0, 2.0, "世界", "S1")])):
                 with TestClient(
                     main.app,
                     base_url="http://127.0.0.1:8765",

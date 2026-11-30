@@ -76,7 +76,7 @@ struct SubtitleProgressProbe {
         URLProtocol.registerClass(ProgressURLProtocol.self)
         defer { URLProtocol.unregisterClass(ProgressURLProtocol.self) }
         let api = APIClient(token: "synthetic-session")
-        for scenario in ["srt", "vtt", "dual-srt", "dual-vtt", "failed", "cancelled"] {
+        for scenario in ["srt", "vtt", "dual-srt", "dual-vtt", "translation-only", "failed", "cancelled"] {
             ProgressURLProtocol.locked {
                 ProgressURLProtocol.pending = nil
                 ProgressURLProtocol.exportID = nil
@@ -93,16 +93,25 @@ struct SubtitleProgressProbe {
                         maxWords: 10, maxChars: 70, apiKey: "synthetic", onProgress: update)
                 } else {
                     _ = try await api.export("test", extension: scenario == "vtt" ? "vtt" : "srt",
-                        includeTranslation: false, translationLanguage: nil, smartSubtitles: true,
-                        removeFillers: true, apiKey: "synthetic", onProgress: update)
+                        includeTranslation: scenario == "translation-only", translationLanguage: "Chinese",
+                        smartSubtitles: scenario != "translation-only", removeFillers: scenario != "translation-only",
+                        apiKey: "synthetic", onProgress: update)
                 }
             }
             try await waitUntil { ProgressURLProtocol.locked { ProgressURLProtocol.pending != nil } }
-            ProgressURLProtocol.locked { ProgressURLProtocol.stage = "removing_fillers" }
-            try await waitUntil { stages.contains(.removingFillers) }
-            ProgressURLProtocol.locked { ProgressURLProtocol.stage = "segmenting" }
-            try await waitUntil { stages.contains(.segmenting) }
-            precondition(stages.filter { $0 == .removingFillers || $0 == .segmenting } == [.removingFillers, .segmenting])
+            if scenario != "translation-only" {
+                ProgressURLProtocol.locked { ProgressURLProtocol.stage = "removing_fillers" }
+                try await waitUntil { stages.contains(.removingFillers) }
+                ProgressURLProtocol.locked { ProgressURLProtocol.stage = "segmenting" }
+                try await waitUntil { stages.contains(.segmenting) }
+                precondition(stages.filter { $0 == .removingFillers || $0 == .segmenting } == [.removingFillers, .segmenting])
+            }
+            ProgressURLProtocol.locked { ProgressURLProtocol.stage = "translating_subtitles" }
+            try await waitUntil { stages.contains(.translatingSubtitles) }
+            ProgressURLProtocol.locked { ProgressURLProtocol.stage = "reviewing_subtitle_translation" }
+            try await waitUntil { stages.contains(.reviewingSubtitleTranslation) }
+            precondition(SubtitleExportStage.translatingSubtitles.message == "正在翻译字幕…")
+            precondition(SubtitleExportStage.reviewingSubtitleTranslation.message == "正在进行双语对照复审…")
             if scenario == "cancelled" {
                 export.cancel()
             } else {

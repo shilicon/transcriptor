@@ -180,6 +180,8 @@ class TranslationLLMTests(unittest.TestCase):
         _, result = self._run(handler=handler, review=True)
         self.assertEqual(len(review_calls), 2)
         self.assertEqual(review_calls[1]["temperature"], 0.0)
+        reviewed = json.loads(review_calls[1]["messages"][1]["content"].split("\n\n", 1)[1])
+        self.assertEqual([item["original"] for item in reviewed], [item["text"] for item in PARAGRAPHS])
         self.assertEqual(result["p0001"], "Reviewed: EN: Hello and welcome.")
         self.assertEqual(result["p0002"], "Reviewed: EN: Today we discuss chips.")
 

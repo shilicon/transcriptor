@@ -90,7 +90,7 @@ struct SettingsView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Toggle("默认启用 AI 去水词（英文原文）", isOn: $subtitleRemoveFillers)
-                Text("根据上下文去掉 you know、um、uh 等无意义口头填充语，保留有实际含义的表达。只清理导出的英文字幕，逐字稿和已有译文保持原样；也可在保存时单独开关。")
+                Text("根据上下文去掉 you know、um、uh 等无意义口头填充语，保留有实际含义的表达。清理英文字幕，字幕译文随之生成；逐字稿保持原样；也可在保存时单独开关。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

@@ -289,12 +289,13 @@ struct APIClient {
             }
         }
         queryItems.append(URLQueryItem(name: "remove_fillers", value: removeFillers ? "true" : "false"))
+        let needsSubtitleAI = smartSubtitles || removeFillers || (includeTranslation && ["srt", "vtt"].contains(ext))
         var req = request(
             path: "jobs/\(id)/export.\(ext)",
-            timeout: (smartSubtitles || removeFillers) ? 600 : 300,
+            timeout: needsSubtitleAI ? 600 : 300,
             queryItems: queryItems
         )
-        if smartSubtitles || removeFillers,
+        if needsSubtitleAI,
            let apiKey,
            !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             req.setValue(

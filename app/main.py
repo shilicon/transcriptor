@@ -49,6 +49,7 @@ from .secrets import pop_job_secrets, set_job_secret
 from .segmentation import SegmentationError, semantic_paragraph_breaks
 from .subtitle_ai import smart_subtitle_lines
 from .subtitle_progress import get_stage, track_progress
+from .subtitle_translation import SubtitleTranslationError, translate_subtitle_lines
 from .subtitles import (
     export_subtitle_lines,
     render_srt,
@@ -1019,6 +1020,47 @@ def undo_correction(job_id: str) -> dict[str, Any]:
     return _public_job(_mutate_or_http(job_id, apply))
 
 
+def _prepare_subtitle_lines(
+    job: dict[str, Any], *, smart: bool, remove_fillers: bool,
+    max_words: int, max_chars: int, api_key: str,
+    report: dict[str, Any] | None, export_id: uuid.UUID | None,
+) -> list[tuple[float, float, str, str]]:
+    settings = job.get("settings") or {}
+    options = {
+        "api_key": api_key,
+        "base_url": settings.get("deepseek_base_url") or DEFAULT_DEEPSEEK_BASE_URL,
+        "model": settings.get("deepseek_model") or DEFAULT_DEEPSEEK_MODEL,
+    }
+    # Shared across languages and phases, below the desktop's 600-second limit.
+    deadline = time.monotonic() + 500
+    with track_progress(job["id"], export_id) as on_progress:
+        if smart or remove_fillers:
+            lines = smart_subtitle_lines(
+                job, remove_fillers=remove_fillers, max_words=max_words,
+                max_chars=max_chars, report=report, on_progress=on_progress, **options,
+            )
+        else:
+            lines = export_subtitle_lines(job)
+            if report is not None:
+                report.update(mode="skipped", message="已按原有规则分行。")
+        originals = lines
+        for language in translation_languages(job):
+            try:
+                translated = translate_subtitle_lines(
+                    originals, language, max_chars=max_chars, reference_job=job,
+                    deadline=deadline, on_progress=on_progress, report=report, **options,
+                )
+            except SubtitleTranslationError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            if (len(translated) != len(originals)
+                    or any((a[0], a[1], a[3]) != (b[0], b[1], b[3])
+                           for a, b in zip(originals, translated))):
+                raise HTTPException(status_code=502, detail="字幕译文与原文时间轴不一致，请重新导出。")
+            lines = [(start, end, text + "\n" + translated[i][2], speaker)
+                     for i, (start, end, text, speaker) in enumerate(lines)]
+        return lines
+
+
 def _prepare_export(
     job_id: str,
     extension: str,
@@ -1065,26 +1107,12 @@ def _prepare_export(
             export_job = copy.deepcopy(job)
             export_job["translations"] = {language: entry}
     subtitle_lines = None
-    if (smart_subtitles or remove_fillers) and extension in {"srt", "vtt"}:
-        settings = export_job.get("settings") or {}
-        with track_progress(job_id, export_id) as on_progress:
-            subtitle_lines = smart_subtitle_lines(
-                export_job,
-                remove_fillers=remove_fillers,
-                max_words=max_words,
-                max_chars=max_chars,
-                api_key=api_key,
-                report=subtitle_report,
-                on_progress=on_progress,
-                base_url=(
-                    settings.get("deepseek_base_url")
-                    or DEFAULT_DEEPSEEK_BASE_URL
-                ),
-                model=(
-                    settings.get("deepseek_model")
-                    or DEFAULT_DEEPSEEK_MODEL
-                ),
-            )
+    if extension in {"srt", "vtt"}:
+        subtitle_lines = _prepare_subtitle_lines(
+            export_job, smart=smart_subtitles, remove_fillers=remove_fillers,
+            max_words=max_words, max_chars=max_chars, api_key=api_key,
+            report=subtitle_report, export_id=export_id,
+        )
     # AI calls may take minutes. Release the job lock while working on the
     # snapshot, then reject a stale result instead of overwriting newer edits.
     with job_lock(job_id):
@@ -1268,32 +1296,16 @@ def export_dual_subtitles(
             )
         export_job = copy.deepcopy(job)
         export_job["translations"] = {language: entry}
-        settings = export_job.get("settings") or {}
-        base_url = (
-            settings.get("deepseek_base_url")
-            or DEFAULT_DEEPSEEK_BASE_URL
-        )
-        model = (
-            settings.get("deepseek_model")
-            or DEFAULT_DEEPSEEK_MODEL
-        )
 
     report: dict[str, Any] = {}
-    if smart_subtitles or remove_fillers:
-        with track_progress(job_id, export_id) as on_progress:
-            lines = smart_subtitle_lines(
-                export_job,
-                remove_fillers=remove_fillers,
-                max_words=max_words,
-                max_chars=max_chars,
-                api_key=deepseek_api_key or "",
-                base_url=base_url,
-                model=model,
-                report=report,
-                on_progress=on_progress,
-            )
-    else:
-        lines = export_subtitle_lines(export_job)
+    lines = _prepare_subtitle_lines(
+        export_job, smart=smart_subtitles, remove_fillers=remove_fillers,
+        max_words=max_words, max_chars=max_chars, api_key=deepseek_api_key or "",
+        report=report, export_id=export_id,
+    )
+    with job_lock(job_id):
+        if _require_job(job_id) != job:
+            raise HTTPException(status_code=409, detail="逐字稿在导出期间有更新，请重新导出。")
     original_lines, translated_lines = split_bilingual_lines(lines)
     if not original_lines:
         raise HTTPException(status_code=400, detail="没有可导出的字幕文本。")

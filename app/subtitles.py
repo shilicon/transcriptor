@@ -4,7 +4,6 @@ import re
 from typing import Any, Iterator
 
 from .audio_activity import audio_activity_end
-from .translation import translation_languages, translation_texts
 from .utils import job_dir
 
 MAX_SUBTITLE_CHARS = 42
@@ -205,118 +204,6 @@ def subtitle_lines(
     return lines
 
 
-def _bilingual_subtitle_lines(
-    job: dict[str, Any],
-) -> list[tuple[float, float, str, str]] | None:
-    """Build subtitle lines with the original text and available translations."""
-    duration = _audio_duration(job)
-    translations = job.get("translations")
-    if not isinstance(translations, dict) or not translations:
-        return None
-    languages = translation_languages(job)
-    if not languages:
-        return None
-
-    paragraphs = job.get("paragraphs") or []
-    segments = job.get("segments") or []
-    translated_by_segment: dict[int, list[str]] = {}
-
-    if isinstance(segments, list) and segments:
-        for paragraph in paragraphs:
-            if not isinstance(paragraph, dict):
-                continue
-            items = translation_texts(job, paragraph, languages)
-            if not items:
-                continue
-            indices = paragraph.get("segment_indices")
-            if not isinstance(indices, list) or not indices:
-                continue
-            group: list[tuple[int, str]] = []
-            for index in indices:
-                if isinstance(index, int) and 0 <= index < len(segments):
-                    segment = segments[index]
-                    if isinstance(segment, dict):
-                        group.append((index, _clean(segment.get("text"))))
-            if not group:
-                continue
-            weights = [max(1, len(text)) for _, text in group]
-            for _, translated in items:
-                for (index, _), chunk in zip(
-                    group,
-                    _split_by_weights(translated, weights),
-                ):
-                    chunk = _clean(chunk)
-                    if chunk:
-                        translated_by_segment.setdefault(index, []).append(chunk)
-
-        if translated_by_segment:
-            translated_lines: list[tuple[float, float, str, str]] = []
-            ordered = sorted(
-                enumerate(segments),
-                key=lambda item: (
-                    float(item[1].get("start") or 0)
-                    if isinstance(item[1], dict)
-                    else 0.0
-                ),
-            )
-            for index, segment in ordered:
-                if not isinstance(segment, dict):
-                    continue
-                text = _clean(segment.get("text"))
-                if not text:
-                    continue
-                times = _bounded_times(
-                    segment.get("start"),
-                    segment.get("end"),
-                    duration,
-                )
-                if times is None:
-                    continue
-                translated = translated_by_segment.get(index) or []
-                if translated:
-                    text = "\n".join([text] + translated)
-                translated_lines.append(
-                    (
-                        times[0],
-                        times[1],
-                        text,
-                        str(segment.get("speaker_id") or ""),
-                    )
-                )
-            if translated_lines:
-                return translated_lines
-
-    # Paragraph fallback for jobs without segment data.
-    paragraph_lines: list[tuple[float, float, str, str]] = []
-    has_translation = False
-    for paragraph in sorted(
-        paragraphs,
-        key=lambda item: (
-            float(item.get("start") or 0) if isinstance(item, dict) else 0.0
-        ),
-    ):
-        if not isinstance(paragraph, dict):
-            continue
-        text = _clean(paragraph.get("text"))
-        if not text:
-            continue
-        items = translation_texts(job, paragraph, languages)
-        if items:
-            has_translation = True
-            text = "\n".join([text] + [translated for _, translated in items])
-        start = max(0.0, float(paragraph.get("start") or 0))
-        end = float(paragraph.get("end") if paragraph.get("end") is not None else start)
-        if end <= start:
-            end = start + max(0.8, len(text) * 0.12)
-        times = _bounded_times(start, end, duration)
-        if times is None:
-            continue
-        paragraph_lines.append(
-            (times[0], times[1], text, str(paragraph.get("speaker_id") or ""))
-        )
-    return paragraph_lines if has_translation else None
-
-
 def _timestamp(seconds: float, separator: str) -> str:
     milliseconds = int(round(max(0.0, float(seconds)) * 1000))
     hours, remainder = divmod(milliseconds, 3_600_000)
@@ -361,7 +248,7 @@ def _trim_repeated_hallucination_tail(
 def export_subtitle_lines(
     job: dict[str, Any], *, split: bool = True,
 ) -> list[tuple[float, float, str, str]]:
-    lines = _bilingual_subtitle_lines(job) or subtitle_lines(job, split=split)
+    lines = subtitle_lines(job, split=split)
     try:
         cutoff = audio_activity_end(job_dir(job.get("id")) / "audio.wav")
     except ValueError:
@@ -372,49 +259,6 @@ def export_subtitle_lines(
         return [(start, min(end, cutoff), text, speaker)
                 for start, end, text, speaker in lines if start < cutoff]
     return _trim_repeated_hallucination_tail(lines)
-
-
-def split_subtitle_units(
-    lines: list[tuple[float, float, str, str]],
-    max_chars: int = MAX_SUBTITLE_CHARS,
-) -> list[tuple[float, float, str, str]]:
-    """Split long cue text (and translations) into smaller aligned units."""
-    units: list[tuple[float, float, str, str]] = []
-    for start, end, text, speaker_id in lines:
-        rows = [row.strip() for row in str(text or "").split("\n")]
-        original = rows[0] if rows else ""
-        chunks = _split_text(original, max_chars)
-        if len(chunks) <= 1:
-            units.append((start, end, text, speaker_id))
-            continue
-        weights = [max(1, len(chunk)) for chunk in chunks]
-        row_chunks = [chunks]
-        row_chunks.extend(
-            _split_by_weights(row, weights) if row else [""] * len(chunks)
-            for row in rows[1:]
-        )
-        total = sum(weights) or len(chunks)
-        cursor = float(start)
-        consumed = 0
-        for index in range(len(chunks)):
-            consumed += weights[index]
-            if index == len(chunks) - 1:
-                chunk_end = float(end)
-            else:
-                chunk_end = float(start) + (
-                    float(end) - float(start)
-                ) * consumed / total
-            parts = [
-                row[index].strip()
-                for row in row_chunks
-                if index < len(row) and row[index].strip()
-            ]
-            if parts:
-                units.append(
-                    (cursor, chunk_end, "\n".join(parts), speaker_id)
-                )
-            cursor = chunk_end
-    return units
 
 
 def split_bilingual_lines(

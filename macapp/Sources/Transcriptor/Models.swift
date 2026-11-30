@@ -195,6 +195,8 @@ enum SubtitleExportStage: String {
     case preparing
     case removingFillers = "removing_fillers"
     case segmenting
+    case translatingSubtitles = "translating_subtitles"
+    case reviewingSubtitleTranslation = "reviewing_subtitle_translation"
     case rendering
 
     var message: String {
@@ -202,6 +204,8 @@ enum SubtitleExportStage: String {
         case .preparing: return "正在准备字幕…"
         case .removingFillers: return "正在去水词…"
         case .segmenting: return "正在进行 AI 语义分行…"
+        case .translatingSubtitles: return "正在翻译字幕…"
+        case .reviewingSubtitleTranslation: return "正在进行双语对照复审…"
         case .rendering: return "正在生成字幕文件…"
         }
     }

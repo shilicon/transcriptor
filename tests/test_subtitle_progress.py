@@ -30,6 +30,8 @@ class SubtitleProgressTests(unittest.TestCase):
                             self.assertEqual(client.get(progress_url, headers=auth).json(), {"stage": "preparing"})
                             cleanup_started, cleanup_release = threading.Event(), threading.Event()
                             plan_started, plan_release = threading.Event(), threading.Event()
+                            translation_started, translation_release = threading.Event(), threading.Event()
+                            review_started, review_release = threading.Event(), threading.Event()
 
                             def request(system, body, *args, **kwargs):
                                 if body["task"] == "remove_fillers":
@@ -40,6 +42,14 @@ class SubtitleProgressTests(unittest.TestCase):
                                 if body["task"] == "plan":
                                     plan_started.set()
                                     self.assertTrue(plan_release.wait(5))
+                                if body["task"] in {"translate_subtitles", "review_subtitle_translation"}:
+                                    started, release = ((translation_started, translation_release)
+                                                        if body["task"] == "translate_subtitles"
+                                                        else (review_started, review_release))
+                                    started.set()
+                                    self.assertTrue(release.wait(5))
+                                    return {"translations": [{"id": c["id"], "text": "我们生产芯片", "aligned": True}
+                                                             for c in body["cues"]]}
                                 return {"cues": [s["text"] for s in body["sections"]]}
 
                             path = "subtitles/dual" if dual else f"export.{ext}"
@@ -63,9 +73,17 @@ class SubtitleProgressTests(unittest.TestCase):
                                     self.assertTrue(plan_started.wait(5))
                                     self.assertEqual(client.get(progress_url, headers=auth).json(), {"stage": "segmenting"})
                                     self.assertEqual(cleanup_started.is_set(), remove_fillers)
+                                    plan_release.set()
+                                    self.assertTrue(translation_started.wait(5))
+                                    self.assertEqual(client.get(progress_url, headers=auth).json(), {"stage": "translating_subtitles"})
+                                    translation_release.set()
+                                    self.assertTrue(review_started.wait(5))
+                                    self.assertEqual(client.get(progress_url, headers=auth).json(), {"stage": "reviewing_subtitle_translation"})
                                 finally:
                                     cleanup_release.set()
                                     plan_release.set()
+                                    translation_release.set()
+                                    review_release.set()
                                 result = future.result(timeout=5)
                                 self.assertEqual(result.status_code, 200, result.text)
                             self.assertEqual(client.get(progress_url, headers=auth).json(), {"stage": "rendering"})

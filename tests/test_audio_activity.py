@@ -74,7 +74,7 @@ class AudioActivityTests(unittest.TestCase):
                 lines = export_subtitle_lines(job, split=split)
                 self.assertEqual(len(lines), 4)
                 self.assertEqual([line[2].split("\n")[0] for line in lines], texts[:4])
-                self.assertIn("译文3", lines[-1][2])
+                self.assertNotIn("译文", "".join(line[2] for line in lines))
             for renderer in (render_srt, render_vtt):
                 result = renderer(job)
                 self.assertEqual(result.count("-->"), 4)

@@ -36,16 +36,18 @@ class TranslationExportTests(unittest.TestCase):
         self.assertNotIn("译文（English）", markdown)
         self.assertIn("**译文：** English", markdown)
 
-    def test_srt_and_vtt_include_bilingual_cues(self):
+    def test_srt_and_vtt_use_only_original_until_cue_translation(self):
         job = translated_job()
         srt = render_srt(job)
         vtt = render_vtt(job)
-        self.assertIn("Original approved text\nTranslated approved text", srt)
-        self.assertIn("Original approved text\nTranslated approved text", vtt)
+        self.assertIn("Original approved text", srt)
+        self.assertIn("Original approved text", vtt)
+        self.assertNotIn("Translated", srt)
+        self.assertNotIn("Translated", vtt)
         self.assertNotIn("Original approved text.\n", srt)
         self.assertNotIn("Translated approved text.", srt)
 
-    def test_write_exports_includes_translation_in_all_files(self):
+    def test_auto_exports_include_paragraph_translation_only_in_documents(self):
         job = translated_job()
         with tempfile.TemporaryDirectory(prefix="transcriptor-export-test-") as tmp:
             folder = Path(tmp)
@@ -55,8 +57,8 @@ class TranslationExportTests(unittest.TestCase):
             srt = (folder / files["srt"]).read_text(encoding="utf-8")
             vtt = (folder / files["vtt"]).read_text(encoding="utf-8")
             self.assertIn("Translated approved text.", markdown)
-            self.assertIn("Translated approved text", srt)
-            self.assertIn("Translated approved text", vtt)
+            self.assertNotIn("Translated approved text", srt)
+            self.assertNotIn("Translated approved text", vtt)
             self.assertNotIn("Translated approved text.", srt)
             self.assertNotIn("Translated approved text.", vtt)
 

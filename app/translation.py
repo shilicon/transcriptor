@@ -236,14 +236,17 @@ def _review_batch(
     model: str,
     target_language: str,
     translated: dict[str, str],
+    originals: list[dict[str, Any]],
 ) -> dict[str, str]:
+    source = {str(item["id"]): item["text"] for item in originals}
     items = [
-        {"id": segment_id, "text": text}
+        {"id": segment_id, "original": source[segment_id], "text": text}
         for segment_id, text in translated.items()
     ]
     system = (
         "You are a professional bilingual editor. The following segments are "
         f"{target_language} translations of an interview transcript. "
+        "Compare each translation directly with its original. "
         "Correct only clear grammar, spelling, punctuation, terminology or "
         "mistranslation errors. Do not rewrite for style, summarize, merge, "
         "split, omit or add content. Keep names, numbers and technical terms "
@@ -387,6 +390,7 @@ def translate_paragraphs(
                         model,
                         language,
                         translated,
+                        batch,
                     )
                 texts.update(translated)
     except TranslationError:

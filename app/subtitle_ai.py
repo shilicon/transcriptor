@@ -11,7 +11,7 @@ from typing import Any, Callable
 import httpx
 
 from .config import DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MODEL
-from .subtitles import _split_by_weights, export_subtitle_lines
+from .subtitles import export_subtitle_lines
 
 
 class SubtitleAIError(RuntimeError):
@@ -410,7 +410,7 @@ def _extract_json(text: str) -> Any:
     try:
         return json.loads(text)
     except (ValueError, TypeError) as exc:
-        raise SubtitleAIError("AI 字幕分行返回的不是有效 JSON。") from exc
+        raise SubtitleAIError("AI 字幕处理返回的不是有效 JSON。") from exc
 
 
 def _request_breaks(
@@ -570,7 +570,7 @@ def _request_json(
             def post():
                 remaining = request_deadline - time.monotonic()
                 if remaining <= 0:
-                    raise SubtitleAIError("AI 字幕分行请求超时。")
+                    raise SubtitleAIError("AI 字幕处理请求超时。")
                 return client.post(
                     url, json=payload,
                     headers={"Authorization": f"Bearer {api_key.strip()}"},
@@ -583,23 +583,23 @@ def _request_json(
                     payload.pop(optional, None)
                     response = post()
             if response.status_code >= 400:
-                raise SubtitleAIError(f"AI 字幕分行请求失败（HTTP {response.status_code}）。")
+                raise SubtitleAIError(f"AI 字幕处理请求失败（HTTP {response.status_code}）。")
             data = response.json()
         choice = data["choices"][0]
         if choice.get("finish_reason") == "length":
-            raise SubtitleAIError("AI 字幕分行输出被截断。")
+            raise SubtitleAIError("AI 字幕处理输出被截断。")
         content = choice["message"].get("content")
         if not isinstance(content, str) or not content.strip():
-            raise SubtitleAIError("AI 没有返回字幕分行计划。")
+            raise SubtitleAIError("AI 没有返回字幕处理结果。")
         return _extract_json(content)
     except SubtitleAIError:
         raise
     except httpx.TimeoutException as exc:
-        raise SubtitleAIError("AI 字幕分行请求超时。") from exc
+        raise SubtitleAIError("AI 字幕处理请求超时。") from exc
     except httpx.HTTPError as exc:
-        raise SubtitleAIError("无法连接 AI 字幕分行接口。") from exc
+        raise SubtitleAIError("无法连接 AI 字幕处理接口。") from exc
     except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
-        raise SubtitleAIError("AI 字幕分行响应格式不正确。") from exc
+        raise SubtitleAIError("AI 字幕处理响应格式不正确。") from exc
 
 
 def _plan_batch(
@@ -635,44 +635,10 @@ def _plan_batch(
     return plan, True, reviewed, errors
 
 
-def _to_lines(
-    words: list[Word], breaks: list[int], source: list[SubtitleLine],
-) -> list[SubtitleLine]:
-    if not source:
-        return []
-    present = {word.source for word in words}
-    missing = {i for i, line in enumerate(source)
-               if i not in present and "\n" in line[2]}
-    # A source made entirely of fillers may still carry part of a pre-existing
-    # translation. Preserve that translation at its own original time instead
-    # of silently deleting it or spanning it with a neighbouring cue.
-    breaks = sorted(set(breaks) | {
-        i for i in range(1, len(words))
-        if any(words[i - 1].source < source_id < words[i].source for source_id in missing)
-    })
-    groups = _groups(breaks, len(words)) if words else []
-    # Split translations only after final cue boundaries are known. Splitting
-    # them per English word would introduce artificial spaces and lose rows.
-    height = max(len(line[2].split("\n")) for line in source)
-    rows = [[_text(words[start:end])] + [""] * (height - 1) for start, end in groups]
-    portions: dict[int, list[tuple[int, int]]] = {}
-    for cue_id, (start, end) in enumerate(groups):
-        by_source: dict[int, int] = {}
-        for word in words[start:end]:
-            by_source[word.source] = by_source.get(word.source, 0) + len(word.text)
-        for source_id, weight in by_source.items():
-            portions.setdefault(source_id, []).append((cue_id, weight))
-    for source_id, items in portions.items():
-        translations = source[source_id][2].split("\n")[1:]
-        for row_id, translated in enumerate(translations, 1):
-            chunks = _split_by_weights(translated, [weight for _, weight in items])
-            for (cue_id, _), chunk in zip(items, chunks):
-                rows[cue_id][row_id] = " ".join(filter(None, (rows[cue_id][row_id], chunk)))
-    lines = [(words[start].start, words[end - 1].end, "\n".join(rows[i]), words[start].speaker)
-             for i, (start, end) in enumerate(groups)]
-    lines.extend((source[i][0], source[i][1], "\n" + source[i][2].split("\n", 1)[1], source[i][3])
-                 for i in sorted(missing))
-    return sorted(lines, key=lambda line: line[0]) if missing else lines
+def _to_lines(words: list[Word], breaks: list[int]) -> list[SubtitleLine]:
+    # Translation is generated only after this original cue plan is final.
+    return [(words[start].start, words[end - 1].end, _text(words[start:end]), words[start].speaker)
+            for start, end in _groups(breaks, len(words))] if words else []
 
 
 def _report(
@@ -781,8 +747,6 @@ def smart_subtitle_lines(
                 report["message"] = "清理后没有可导出的英文正文。"
             report["message"] += (f" AI 去水词已完成，去除 {cleanup['removed_count']} 处口头填充语。"
                                   if cleanup["removed_count"] else " 未发现可删除的口头填充语。")
-        if any("\n" in line[2] for line in source):
-            report["message"] += " 已有译文保留原样，未同步去水词。"
     for error in dict.fromkeys(errors):
         print(f"[transcriptor] AI 字幕处理提示：{error}", file=sys.stderr)
-    return _to_lines(words, breaks, source)
+    return _to_lines(words, breaks)

@@ -714,7 +714,7 @@ final class AppModel: ObservableObject {
             fillers.frame = NSRect(x: 12, y: 76, width: 396, height: 22)
             fillers.state = UserDefaults.standard.bool(forKey: "subtitle.removeFillers") ? .on : .off
             fillers.toolTip = "按上下文去掉 you know、um 等无意义口头填充语，保留有实际含义的表达"
-            let fillerNote = NSTextField(labelWithString: "只清理导出的英文字幕；逐字稿和已有译文保持原样。")
+            let fillerNote = NSTextField(labelWithString: "清理英文字幕，字幕译文随之生成；逐字稿保持原样。")
             fillerNote.frame = NSRect(x: 32, y: 50, width: 376, height: 20)
             fillerNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             fillerNote.textColor = .secondaryLabelColor
@@ -747,7 +747,7 @@ final class AppModel: ObservableObject {
                 height: 22
             )
             checkbox.toolTip = isSubtitle
-                ? "分别保存原文和译文；去水词仅清理英文原文，已有译文保留"
+                ? "根据最终原文逐条翻译并复审，分别保存原文和译文字幕"
                 : "取消勾选则只导出原文"
             let defaults = UserDefaults.standard
             let include = defaults.object(
