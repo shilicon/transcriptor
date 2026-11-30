@@ -194,6 +194,15 @@ struct ResegmentPayload: Codable {
 struct SubtitleExportReport: Codable {
     var mode: String
     var message: String
+
+    var requiresConfirmation: Bool {
+        mode != "ai" && mode != "skipped"
+    }
+
+    static let unavailable = SubtitleExportReport(
+        mode: "unknown",
+        message: "未收到 AI 分行结果，无法确认语义分行和复审是否完成。"
+    )
 }
 
 struct ExportFile {

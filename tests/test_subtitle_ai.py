@@ -60,16 +60,24 @@ def cadence_job() -> dict:
     ]}
 
 
+def cue_plan(breaks, job=None):
+    words = subtitle_ai._words(subtitle_ai.export_subtitle_lines(job or cadence_job(), split=False), 70)
+    return {"cues": [subtitle_ai._text(words[start:end])
+                     for start, end in subtitle_ai._groups(breaks, len(words))]}
+
+
 class SmartSubtitleTests(unittest.TestCase):
     def _run(self, job=None, responses=None, api_key="sk-synthetic", **kwargs):
         calls = []
         report = {}
-        responses = list(responses or [{"breaks": [12, 16]}] * 2)
+        responses = list(responses or [cue_plan([5, 12, 16])] * 2)
         real_client = httpx.Client
 
         def handle(request):
             calls.append(json.loads(request.content))
             value = responses[min(len(calls) - 1, len(responses) - 1)]
+            if callable(value):
+                value = value(json.loads(calls[-1]["messages"][1]["content"]))
             content = value if isinstance(value, str) else json.dumps(value)
             return httpx.Response(200, request=request, json=_success(content))
 
@@ -84,14 +92,15 @@ class SmartSubtitleTests(unittest.TestCase):
     def test_ai_can_move_break_inside_the_old_32_character_fragment(self):
         calls, result, report = self._run()
         self.assertEqual([line[2] for line in result], [
-            "What I'd say is that the association that you have with Cadence",
+            "What I'd say is that",
+            "the association that you have with Cadence",
             "is the old Cadence.",
             "And that Cadence has been evolving over time.",
         ])
         self.assertEqual(len(calls), 2)
         body = json.loads(calls[0]["messages"][1]["content"])
-        self.assertEqual(body["words"][12]["text"], "is")
-        self.assertEqual(body["words"][12]["speaker"], "S2")
+        self.assertNotIn("words", body)
+        self.assertEqual(body["sections"][0]["speaker"], "S2")
         self.assertEqual(body["text"], " ".join(s["text"] for s in cadence_job()["segments"]))
         self.assertEqual(report["mode"], "ai")
         self.assertEqual(report["reviewed_batches"], 1)
@@ -100,16 +109,16 @@ class SmartSubtitleTests(unittest.TestCase):
 
     def test_review_repairs_semantically_bad_but_length_valid_plan(self):
         calls, result, report = self._run(responses=[
-            {"breaks": [14, 16]}, {"breaks": [12, 16]},
+            cue_plan([14, 16]), cue_plan([5, 12, 16]),
         ])
         review = json.loads(calls[1]["messages"][1]["content"])
         self.assertEqual(review["task"], "review")
         self.assertTrue(review["proposed_cues"][0]["text"].endswith("is the"))
-        self.assertEqual(result[1][2], "is the old Cadence.")
+        self.assertEqual(result[2][2], "is the old Cadence.")
         self.assertEqual(report["mode"], "ai")
 
     def test_review_failure_keeps_valid_plan_and_is_visible(self):
-        _, result, report = self._run(responses=[{"breaks": [12, 16]}, "invalid", "invalid"])
+        _, result, report = self._run(responses=[cue_plan([12, 16]), "invalid", "invalid"])
         self.assertEqual(result[1][2], "is the old Cadence.")
         self.assertEqual(report["mode"], "partial")
         self.assertEqual(report["fallback_batches"], 0)
@@ -121,19 +130,118 @@ class SmartSubtitleTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("previous_error", json.loads(calls[1]["messages"][1]["content"]))
         self.assertEqual(report["mode"], "fallback")
-        self.assertEqual(result[1][2], "is the old Cadence.")
+        self.assertEqual(result[0][2], "What I'd say is that")
 
     def test_invalid_plan_is_not_silently_accepted(self):
-        for plan in [{}, {"breaks": [999]}, {"breaks": [True]},
-                     {"breaks": ["12", 16]}, {"breaks": [16, 12]},
-                     {"breaks": [12, 12, 16]}, {"breaks": []}]:
+        for plan in [{}, {"breaks": [12, 16]}, {"cues": [True]},
+                     {"cues": [""]}, {"cues": ["Rewritten text."]},
+                     cue_plan([16]), {"cues": []},
+                     {"cues": cue_plan([12, 16])["cues"][:-1]},
+                     {"cues": cue_plan([12, 16])["cues"] * 2},
+                     {"cues": list(reversed(cue_plan([12, 16])["cues"]))}]:
             with self.subTest(plan=plan):
                 _, result, report = self._run(responses=[plan])
                 self.assertEqual(report["mode"], "fallback")
                 self.assertTrue(all(len(line[2]) <= 70 for line in result))
 
+    def test_only_oversized_cue_is_repaired_with_length_checked_choices(self):
+        def choose(body):
+            self.assertEqual(body["task"], "split_overlong_cue")
+            self.assertEqual(body["text"], cadence_job()["segments"][0]["text"])
+            for option in body["options"]:
+                self.assertLessEqual(len(option["first_cue"]), 70)
+                self.assertLessEqual(len(option["following_text"]), 70)
+            return {"choice": next(option["choice"] for option in body["options"]
+                                   if option["first_cue"] == "What I'd say is that")}
+
+        calls, lines, report = self._run(responses=[
+            cue_plan([16]), choose, cue_plan([5, 12, 16]),
+        ])
+        review = json.loads(calls[2]["messages"][1]["content"])
+        self.assertEqual(review["task"], "review")
+        self.assertEqual(review["proposed_cues"][-1]["text"],
+                         cadence_job()["segments"][-1]["text"])
+        self.assertTrue(all(cue["characters"] <= 70 for cue in review["proposed_cues"]))
+        self.assertEqual(report["mode"], "ai")
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(lines[0][2], "What I'd say is that")
+
+    def test_invalid_local_repair_choice_is_not_accepted(self):
+        for choice in [True, 0, 999, "1", None]:
+            with self.subTest(choice=choice):
+                _, _, report = self._run(responses=[
+                    cue_plan([16]), {"choice": choice},
+                    cue_plan([16]), {"choice": choice},
+                ])
+                self.assertEqual(report["mode"], "fallback")
+                self.assertIn("断点", report["message"])
+
+    def test_review_repair_failure_preserves_original_valid_ai_plan(self):
+        _, lines, report = self._run(responses=[
+            cue_plan([5, 12, 16]), cue_plan([16]), {"choice": 0},
+            cue_plan([16]), {"choice": 0},
+        ])
+        self.assertEqual([line[2] for line in lines], cue_plan([5, 12, 16])["cues"])
+        self.assertEqual(report["mode"], "partial")
+        self.assertEqual(report["ai_batches"], 1)
+        self.assertEqual(report["reviewed_batches"], 0)
+        self.assertEqual(report["fallback_batches"], 0)
+
+    def test_long_cue_repair_can_take_multiple_steps_without_losing_text(self):
+        job = {"segments": [{"start": 0, "end": 10, "speaker_id": "S1",
+                             "text": " ".join(f"word{i}" for i in range(40))}]}
+        words = subtitle_ai._words(subtitle_ai.export_subtitle_lines(job, split=False), 70)
+        def choose(system, body, *args, **kwargs):
+            for option in body["options"]:
+                self.assertLessEqual(len(option["first_cue"]), 70)
+            return {"choice": body["options"][-1]["choice"]}
+        with patch.object(subtitle_ai, "_request_json", side_effect=choose) as request:
+            breaks = subtitle_ai._repair_long_cues(
+                words, [], 70, {}, "synthetic", "", "", float("inf"))
+        self.assertGreater(request.call_count, 1)
+        subtitle_ai._validate_breaks({"breaks": breaks}, words, 70)
+        self.assertEqual(" ".join(subtitle_ai._text(words[a:b])
+                                  for a, b in subtitle_ai._groups(breaks, len(words))),
+                         job["segments"][0]["text"])
+
+    def test_cue_alignment_allows_whitespace_but_rejects_word_or_punctuation_changes(self):
+        plan = cue_plan([5, 12, 16])
+        plan["cues"][0] = "  What  I'd\nsay is that "
+        _, lines, report = self._run(responses=[plan])
+        self.assertEqual(report["mode"], "ai")
+        self.assertEqual(lines[0][2], "What I'd say is that")
+        for changed in ["is the old Cadence", "is the new Cadence."]:
+            plan = cue_plan([5, 12, 16])
+            plan["cues"][2] = changed
+            _, _, report = self._run(responses=[plan])
+            self.assertEqual(report["mode"], "fallback")
+
+    def test_fallback_prefers_comma_over_splitting_a_noun_phrase(self):
+        job = {"segments": [{"start": 161.78, "end": 167.08, "speaker_id": "S1",
+                             "text": "So essentially, those two areas are not parallel sessions or parallel tracks."}]}
+        _, lines, _ = self._run(job, api_key="")
+        self.assertEqual([line[2] for line in lines], [
+            "So essentially,", "those two areas are not parallel sessions or parallel tracks.",
+        ])
+
+    def test_ai_can_split_across_old_source_segments_at_semantic_boundaries(self):
+        job = {"segments": [
+            {"start": 170, "end": 174, "speaker_id": "S2",
+             "text": "certainly there's like a hierarchy"},
+            {"start": 174, "end": 183, "speaker_id": "S2",
+             "text": "of, you know, and in Cadence we have this full representation of tools to design these"},
+            {"start": 183, "end": 184, "speaker_id": "S2", "text": "technologies."},
+        ]}
+        cues = ["certainly there's like a hierarchy of, you know,",
+                "and in Cadence we have this full representation of tools",
+                "to design these technologies."]
+        _, lines, report = self._run(job, responses=[{"cues": cues}])
+        self.assertEqual(report["mode"], "ai")
+        self.assertEqual([line[2] for line in lines], cues)
+        self.assertEqual(" ".join(cues), " ".join(s["text"] for s in job["segments"]))
+
     def test_truncated_response_is_rejected_even_if_json_parses(self):
-        data = _success('{"breaks":[12,16]}')
+        data = _success(json.dumps(cue_plan([12, 16])))
         data["choices"][0]["finish_reason"] = "length"
         with patch.object(subtitle_ai.httpx, "Client") as client:
             response = client.return_value.__enter__.return_value.post.return_value
@@ -143,7 +251,7 @@ class SmartSubtitleTests(unittest.TestCase):
             result = subtitle_ai.smart_subtitle_lines(cadence_job(), api_key="synthetic", report=report)
         self.assertEqual(report["mode"], "fallback")
         self.assertIn("截断", report["message"])
-        self.assertEqual(result[1][2], "is the old Cadence.")
+        self.assertEqual(result[0][2], "What I'd say is that")
 
     def test_without_key_does_not_call_ai(self):
         calls, result, report = self._run(api_key="")
@@ -173,18 +281,23 @@ class SmartSubtitleTests(unittest.TestCase):
         self.assertEqual([line[3] for line in result], ["S1", "S2", "S2"])
         self.assertEqual(result[0][:2], (167.08, 168.34))
 
-    def test_speaker_and_pause_boundaries_are_required_for_ai(self):
+    def test_speaker_and_pause_boundaries_are_enforced_even_when_ai_omits_them(self):
         for speaker, start in [("S2", 1), ("S1", 4)]:
             job = {"segments": [
                 {"start": 0, "end": 1, "speaker_id": "S1", "text": "We agree."},
                 {"start": start, "end": start + 1, "speaker_id": speaker, "text": "Yes."},
             ]}
-            calls, result, report = self._run(job, responses=[{"breaks": []}])
-            self.assertEqual(report["mode"], "fallback")
+            calls, result, report = self._run(job, responses=[cue_plan([], job)])
+            self.assertEqual(report["mode"], "ai")
             self.assertEqual(len(result), 2)
+            self.assertEqual([line[2] for line in result], ["We agree.", "Yes."])
+            self.assertEqual(result[1][3], speaker)
+            review = json.loads(calls[1]["messages"][1]["content"])
+            self.assertEqual([cue["text"] for cue in review["proposed_cues"]],
+                             ["We agree.", "Yes."])
             body = json.loads(calls[0]["messages"][1]["content"])
-            self.assertEqual(body["required_breaks"], [2])
-        _, result, report = self._run(job, responses=[{"breaks": [2]}])
+            self.assertEqual([s["text"] for s in body["sections"]], ["We agree.", "Yes."])
+        _, result, report = self._run(job, responses=[cue_plan([2], job)])
         self.assertEqual(report["mode"], "ai")
         self.assertEqual([line[2] for line in result], ["We agree.", "Yes."])
 
@@ -198,7 +311,7 @@ class SmartSubtitleTests(unittest.TestCase):
         def handle(request):
             body = json.loads(json.loads(request.content)["messages"][1]["content"])
             calls.append(body)
-            content = "invalid" if body["text"].startswith("Broken") else '{"breaks":[]}'
+            content = "invalid" if body["text"].startswith("Broken") else json.dumps({"cues": [body["text"]]})
             return httpx.Response(200, request=request, json=_success(content))
         with patch.object(subtitle_ai.httpx, "Client", side_effect=lambda *a, **kw:
                           real_client(*a, transport=httpx.MockTransport(handle), **kw)):
@@ -244,7 +357,7 @@ class SmartSubtitleTests(unittest.TestCase):
         job = make_job("translated", text="Alpha beta gamma. Delta epsilon zeta.")
         translated = "第一段完整翻译。第二段完整翻译。"
         job["translations"] = {"Chinese": {"texts": {"p0001": translated}}}
-        _, lines, report = self._run(job, responses=[{"breaks": [3]}])
+        _, lines, report = self._run(job, responses=[cue_plan([3], job)])
         original, translation = main.split_bilingual_lines(lines)
         self.assertEqual(report["mode"], "ai")
         self.assertEqual([line[:2] for line in original], [line[:2] for line in translation])

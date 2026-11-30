@@ -3,7 +3,9 @@ from __future__ import annotations
 import re
 from typing import Any, Iterator
 
+from .audio_activity import audio_activity_end
 from .translation import translation_languages, translation_texts
+from .utils import job_dir
 
 MAX_SUBTITLE_CHARS = 42
 BREAK_CHARS = "，。！？；、,.!?;:： "
@@ -360,6 +362,15 @@ def export_subtitle_lines(
     job: dict[str, Any], *, split: bool = True,
 ) -> list[tuple[float, float, str, str]]:
     lines = _bilingual_subtitle_lines(job) or subtitle_lines(job, split=split)
+    try:
+        cutoff = audio_activity_end(job_dir(job.get("id")) / "audio.wav")
+    except ValueError:
+        cutoff = None
+    if cutoff is not None:
+        # Use the audio, regardless of whether the hallucinated words repeat.
+        # Do not change stored transcript text or translation alignment.
+        return [(start, min(end, cutoff), text, speaker)
+                for start, end, text, speaker in lines if start < cutoff]
     return _trim_repeated_hallucination_tail(lines)
 
 

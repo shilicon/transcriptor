@@ -9,6 +9,7 @@ swiftc -swift-version 5 -parse-as-library \
   -module-cache-path "$BUILD/module-cache" \
   "$ROOT/macapp/Sources/Transcriptor/APIClient.swift" \
   "$ROOT/macapp/Sources/Transcriptor/Models.swift" \
+  "$ROOT/macapp/Sources/Transcriptor/ExportConfirmation.swift" \
   "$ROOT/tests/native/SubtitleExportProbe.swift" \
   -o "$BUILD/subtitle-export-probe"
 

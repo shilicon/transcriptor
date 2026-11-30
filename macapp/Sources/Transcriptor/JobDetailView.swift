@@ -30,6 +30,38 @@ private struct ExportProgressView: View {
     }
 }
 
+private struct SubtitleExportWarningView: View {
+    let report: SubtitleExportReport
+    let cancel: () -> Void
+    let continueExport: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("AI 字幕分行或复审未完成", systemImage: "exclamationmark.triangle.fill")
+                .font(.headline)
+                .foregroundStyle(.orange)
+            ScrollView {
+                Text(report.message)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(maxHeight: 180)
+            Text("字幕尚未保存到所选位置。选择“仍然导出”将保存当前结果；选择“取消”则不保存。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("取消", role: .cancel, action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("仍然导出", action: continueExport)
+            }
+        }
+        .padding(28)
+        .frame(width: 460)
+        .interactiveDismissDisabled()
+    }
+}
+
 struct JobDetailView: View {
     let job: Job
     @EnvironmentObject private var model: AppModel
@@ -40,6 +72,7 @@ struct JobDetailView: View {
     @State private var showUndoConfirm = false
     @State private var showResegmentConfirm = false
     @State private var exportProgress: ExportProgressInfo?
+    @StateObject private var exportConfirmation = ExportConfirmation()
     @State private var exportReport: SubtitleExportReport?
     @State private var exportReportJobID: String?
     @AppStorage("translation.target") private var translationTarget = "简体中文"
@@ -73,7 +106,7 @@ struct JobDetailView: View {
                 if let report = exportReport, exportReportJobID == current.id {
                     Card {
                         VStack(alignment: .leading, spacing: 6) {
-                            Label("字幕已导出", systemImage: report.mode == "ai"
+                            Label(report.requiresConfirmation ? "字幕已导出（AI 未全部完成）" : "字幕已导出", systemImage: report.mode == "ai"
                                   ? "checkmark.circle" : "exclamationmark.circle")
                                 .foregroundStyle(report.mode == "ai" ? Color.green : Color.orange)
                             Text(report.message)
@@ -148,7 +181,23 @@ struct JobDetailView: View {
             Text("将按当前逐字稿文字重新分段。已有译文会被清除")
         }
         .sheet(item: $exportProgress) { info in
-            ExportProgressView(info: info)
+            // Replace the progress content in the same modal so the warning
+            // cannot race with a sheet dismissal or be hidden behind it.
+            if let report = exportConfirmation.pending?.subtitleReport {
+                SubtitleExportWarningView(report: report) {
+                    exportConfirmation.cancel()
+                    exportProgress = nil
+                } continueExport: {
+                    defer { exportProgress = nil }
+                    do {
+                        try exportConfirmation.confirm(save: saveExport)
+                    } catch {
+                        model.errorMessage = error.localizedDescription
+                    }
+                }
+            } else {
+                ExportProgressView(info: info)
+            }
         }
     }
 
@@ -590,8 +639,11 @@ struct JobDetailView: View {
         }
         exportProgress = ExportProgressInfo(message: progressMessage)
         Task {
-            defer { exportProgress = nil }
+            defer {
+                if exportConfirmation.pending == nil { exportProgress = nil }
+            }
             do {
+                let prepared: PreparedExport
                 if separateSubtitles, let language {
                     let dual = try await model.exportDualSubtitles(
                         format: ext,
@@ -605,20 +657,15 @@ struct JobDetailView: View {
                         for: destination.url,
                         language: dual.language
                     )
-                    exportProgress?.message = "正在写入原文和译文字幕文件…"
-                    try model.writeExport(
-                        Data(dual.original.utf8),
-                        to: destination.url,
-                        openFinder: false
+                    prepared = PreparedExport(
+                        files: [
+                            .init(data: Data(dual.original.utf8), url: destination.url),
+                            .init(data: Data(dual.translation.utf8), url: translationURL),
+                        ],
+                        jobID: exportingJobID,
+                        subtitleReport: dual.subtitleReport,
+                        smartSubtitles: true
                     )
-                    try model.writeExport(
-                        Data(dual.translation.utf8),
-                        to: translationURL,
-                        openFinder: false
-                    )
-                    model.openExportFolder(destination.url)
-                    exportReport = dual.subtitleReport
-                    exportReportJobID = exportingJobID
                 } else {
                     let file = try await model.exportData(
                         ext,
@@ -631,15 +678,29 @@ struct JobDetailView: View {
                         maxChars: smartSubtitles ? destination.maxChars : nil,
                         apiKey: apiKey
                     )
-                    exportProgress?.message = "正在写入 \(ext.uppercased()) 文件…"
-                    try model.writeExport(file.data, to: destination.url)
-                    exportReport = file.subtitleReport
-                    exportReportJobID = exportingJobID
+                    prepared = PreparedExport(
+                        files: [.init(data: file.data, url: destination.url)],
+                        jobID: exportingJobID,
+                        subtitleReport: file.subtitleReport,
+                        smartSubtitles: smartSubtitles
+                    )
                 }
+                try exportConfirmation.submit(prepared, save: saveExport)
             } catch {
                 model.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    private func saveExport(_ export: PreparedExport) throws {
+        for file in export.files {
+            try model.writeExport(file.data, to: file.url, openFinder: false)
+        }
+        if let first = export.files.first {
+            model.openExportFolder(first.url)
+        }
+        exportReport = export.subtitleReport
+        exportReportJobID = export.jobID
     }
 
     private func translatedSubtitleURL(

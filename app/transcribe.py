@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
+from .audio_activity import audio_activity_end
 from .config import WHISPER_MODELS
 
 ProgressFn = Callable[[str, float], None]
@@ -108,6 +109,7 @@ def transcribe(
     except Exception as exc:  # pragma: no cover - model/runtime dependent
         raise TranscriptionError(f"转写失败：{exc}") from exc
 
+    cutoff = audio_activity_end(wav_path)
     segments: list[dict[str, Any]] = []
     for segment in result.get("segments", []):
         text = (segment.get("text") or "").strip()
@@ -117,6 +119,10 @@ def transcribe(
         end = float(segment.get("end") or start)
         if end <= start:
             end = start + 0.2
+        if cutoff is not None:
+            if start >= cutoff:
+                continue
+            end = min(end, cutoff)
         if segment.get("no_speech_prob", 0) > 0.85 and len(text) < 8:
             continue
         segments.append({"start": start, "end": end, "text": text})
