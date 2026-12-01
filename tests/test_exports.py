@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from docx import Document
+from fastapi import HTTPException
 
 from app import main
 from app.exporters import render_markdown, write_exports
@@ -97,6 +98,15 @@ class TranslationExportTests(unittest.TestCase):
             markdown = md_path.read_text(encoding="utf-8")
             self.assertIn("翻译后的文本。", markdown)
             self.assertNotIn("Translated approved text.", markdown)
+
+    def test_document_exports_still_require_saved_translation(self):
+        with isolated_jobs_dir():
+            save_job(make_job("untranslated-document"))
+            for ext in ("md", "docx"):
+                with self.assertRaises(HTTPException) as error:
+                    main._prepare_export("untranslated-document", ext, True, "简体中文")
+                self.assertEqual(error.exception.status_code, 400)
+                self.assertIn("没有", error.exception.detail)
 
 
 if __name__ == "__main__":

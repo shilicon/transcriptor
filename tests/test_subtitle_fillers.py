@@ -194,7 +194,6 @@ class FillerExportTests(unittest.TestCase):
     def test_single_and_dual_options_activate_cleanup_and_preserve_saved_job(self):
         with isolated_jobs_dir():
             job = make_job("fillers", "done", text="Um, we ship chips.")
-            job["translations"] = {"Chinese": {"texts": {"p0001": "我们生产芯片。"}}}
             save_job(job)
             original = load_job(job["id"])
             def request(system, body, *args, **kw):

@@ -5,10 +5,12 @@ import UniformTypeIdentifiers
 
 struct ExportDestination {
     let url: URL
-    let includeTranslation: Bool
+    let translationLanguage: String?
     let maxChars: Int
     let maxWords: Int
     let removeFillers: Bool
+
+    var includeTranslation: Bool { translationLanguage != nil }
 }
 
 @MainActor
@@ -670,6 +672,7 @@ final class AppModel: ObservableObject {
         }
 
         var translationCheckbox: NSButton?
+        var subtitleLanguagePicker: NSPopUpButton?
         var charsField: NSTextField?
         var wordsField: NSTextField?
         var fillersCheckbox: NSButton?
@@ -679,13 +682,12 @@ final class AppModel: ObservableObject {
             : "export.includeTranslation"
 
         if isSubtitle {
-            let hasTranslation = translationLanguage?.isEmpty == false
             let container = NSView(
                 frame: NSRect(
                     x: 0,
                     y: 0,
                     width: 420,
-                    height: hasTranslation ? 138 : 108
+                    height: 138
                 )
             )
             let charsLabel = NSTextField(labelWithString: "每行最多字符")
@@ -721,6 +723,30 @@ final class AppModel: ObservableObject {
             container.addSubview(fillers)
             container.addSubview(fillerNote)
             fillersCheckbox = fillers
+            let translationLabel = NSTextField(labelWithString: "字幕翻译")
+            translationLabel.frame = NSRect(x: 12, y: 110, width: 96, height: 20)
+            translationLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            translationLabel.textColor = .secondaryLabelColor
+            let languages = NSPopUpButton(
+                frame: NSRect(x: 110, y: 104, width: 160, height: 28),
+                pullsDown: false
+            )
+            languages.addItem(withTitle: "不翻译")
+            for language in ["简体中文", "English"] {
+                languages.addItem(withTitle: language)
+                languages.lastItem?.representedObject = language
+            }
+            let defaults = UserDefaults.standard
+            if defaults.bool(forKey: includeTranslationKey) {
+                let savedLanguage = defaults.string(forKey: "subtitle.translationLanguage") ?? "简体中文"
+                if let item = languages.itemArray.first(where: { $0.representedObject as? String == savedLanguage }) {
+                    languages.select(item)
+                }
+            }
+            languages.toolTip = "选择语言后，同时保存原文和译文字幕，无需先翻译全文"
+            container.addSubview(translationLabel)
+            container.addSubview(languages)
+            subtitleLanguagePicker = languages
             panel.accessoryView = container
         } else if let translationLanguage, !translationLanguage.isEmpty {
             let container = NSView(
@@ -729,26 +755,22 @@ final class AppModel: ObservableObject {
             panel.accessoryView = container
         }
 
-        if let translationLanguage, !translationLanguage.isEmpty {
+        if !isSubtitle, let translationLanguage, !translationLanguage.isEmpty {
             let container = panel.accessoryView ?? NSView(
                 frame: NSRect(x: 0, y: 0, width: 360, height: 44)
             )
             let checkbox = NSButton(
-                checkboxWithTitle: isSubtitle
-                    ? "同时保存译文字幕（\(translationLanguage)）"
-                    : "包含译文（\(translationLanguage)）",
+                checkboxWithTitle: "包含译文（\(translationLanguage)）",
                 target: nil,
                 action: nil
             )
             checkbox.frame = NSRect(
                 x: 12,
-                y: isSubtitle ? 108 : 10,
-                width: isSubtitle ? 396 : 336,
+                y: 10,
+                width: 336,
                 height: 22
             )
-            checkbox.toolTip = isSubtitle
-                ? "根据最终原文逐条翻译并复审，分别保存原文和译文字幕"
-                : "取消勾选则只导出原文"
+            checkbox.toolTip = "取消勾选则只导出原文"
             let defaults = UserDefaults.standard
             let include = defaults.object(
                 forKey: includeTranslationKey
@@ -762,10 +784,18 @@ final class AppModel: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else {
             return nil
         }
-        let includeTranslation = translationCheckbox?.state == .on
-        if translationCheckbox != nil {
+        let selectedLanguage: String?
+        if let subtitleLanguagePicker {
+            selectedLanguage = subtitleLanguagePicker.selectedItem?.representedObject as? String
+            if let selectedLanguage {
+                UserDefaults.standard.set(selectedLanguage, forKey: "subtitle.translationLanguage")
+            }
+        } else {
+            selectedLanguage = translationCheckbox?.state == .on ? translationLanguage : nil
+        }
+        if translationCheckbox != nil || subtitleLanguagePicker != nil {
             UserDefaults.standard.set(
-                includeTranslation,
+                selectedLanguage != nil,
                 forKey: includeTranslationKey
             )
         }
@@ -786,7 +816,7 @@ final class AppModel: ObservableObject {
         }
         return ExportDestination(
             url: url,
-            includeTranslation: includeTranslation,
+            translationLanguage: selectedLanguage,
             maxChars: maxChars,
             maxWords: maxWords,
             removeFillers: fillersCheckbox?.state == .on

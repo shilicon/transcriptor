@@ -424,7 +424,7 @@ class DualSubtitleExportTests(unittest.TestCase):
             self.assertIn("00:00:01,000 --> 00:00:02,000", payload["original"])
             self.assertIn("00:00:01,000 --> 00:00:02,000", payload["translation"])
 
-    def test_dual_export_requires_translation(self):
+    def test_dual_export_requires_target_language_when_no_saved_translation(self):
         with isolated_jobs_dir():
             job_id = "dual-no-translation"
             save_job(make_job(job_id, "done"))
@@ -438,6 +438,7 @@ class DualSubtitleExportTests(unittest.TestCase):
                     headers={security.SESSION_HEADER: security.TOKEN},
                 )
             self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json()["detail"], "请选择字幕翻译语言。")
 
 
 class SmartSubtitleExportTests(unittest.TestCase):

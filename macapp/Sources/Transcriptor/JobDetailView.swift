@@ -65,7 +65,7 @@ struct JobDetailView: View {
         current.translations?[translationTarget]
     }
 
-    private var exportTranslationLanguage: String? {
+    private var documentExportTranslationLanguage: String? {
         if let texts = currentTranslation?.texts, !texts.isEmpty {
             return translationTarget
         }
@@ -586,18 +586,18 @@ struct JobDetailView: View {
     }
 
     private func export(_ ext: String) {
-        let language = exportTranslationLanguage
+        let smartSubtitles = ext == "srt" || ext == "vtt"
         guard let destination = model.chooseExportDestination(
             suggestedName: current.title,
             ext: ext,
-            translationLanguage: language,
+            translationLanguage: smartSubtitles ? nil : documentExportTranslationLanguage,
             defaultMaxChars: subtitleMaxChars,
             defaultMaxWords: subtitleMaxWords
         ) else {
             return
         }
-        let includeTranslation = destination.includeTranslation && language != nil
-        let smartSubtitles = ext == "srt" || ext == "vtt"
+        let language = destination.translationLanguage
+        let includeTranslation = destination.includeTranslation
         let exportingJobID = current.id
         exportReport = nil
         let separateSubtitles = smartSubtitles && includeTranslation

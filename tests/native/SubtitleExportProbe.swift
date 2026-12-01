@@ -15,11 +15,15 @@ final class SubtitleURLProtocol: URLProtocol {
         var headers = [String: String]()
         let data: Data
         if request.url!.path.hasSuffix("/dual") {
+            let language = query.first { $0.name == "translation_language" }!.value!
+            precondition(["简体中文", "English"].contains(language))
             data = try! JSONSerialization.data(withJSONObject: [
-                "format": "srt", "language": "Chinese", "original": "Original", "translation": "译文",
+                "format": "srt", "language": language, "original": "Original", "translation": "译文",
                 "subtitle_report": report,
             ])
         } else {
+            precondition(query.first { $0.name == "include_translation" }?.value == "false")
+            precondition(query.allSatisfy { $0.name != "translation_language" })
             headers["X-Transcriptor-Subtitle-Report"] = "{\"mode\":\"partial\",\"message\":\"\\u90e8\\u5206\\u4f7f\\u7528\\u89c4\\u5219\\u5206\\u884c\\u3002\"}"
             data = Data("1\n00:00:00,000 --> 00:00:01,000\nOriginal\n".utf8)
         }
@@ -51,13 +55,16 @@ struct SubtitleExportProbe {
             try checkConfirmation(report: file.subtitleReport, ext: ext, tracks: 1)
           }
           for ext in ["srt", "vtt"] {
-            let dual = try await api.exportDualSubtitles(jobID, format: ext, translationLanguage: "Chinese",
+           for language in ["简体中文", "English"] {
+            let dual = try await api.exportDualSubtitles(jobID, format: ext, translationLanguage: language,
                                                      smartSubtitles: !removeFillers, removeFillers: removeFillers, maxWords: 10, maxChars: 70,
                                                      apiKey: "synthetic")
             precondition(dual.subtitleReport?.mode == "partial")
             precondition(dual.subtitleReport?.message == "部分使用规则分行。")
             precondition(dual.original == "Original" && dual.translation == "译文")
+            precondition(dual.language == language)
             try checkConfirmation(report: dual.subtitleReport, ext: ext, tracks: 2)
+           }
           }
         }
         let reports: [SubtitleExportReport?] = [

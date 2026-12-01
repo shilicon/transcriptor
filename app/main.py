@@ -1023,6 +1023,7 @@ def undo_correction(job_id: str) -> dict[str, Any]:
 def _prepare_subtitle_lines(
     job: dict[str, Any], *, smart: bool, remove_fillers: bool,
     max_words: int, max_chars: int, api_key: str,
+    target_languages: list[str],
     report: dict[str, Any] | None, export_id: uuid.UUID | None,
 ) -> list[tuple[float, float, str, str]]:
     settings = job.get("settings") or {}
@@ -1044,7 +1045,7 @@ def _prepare_subtitle_lines(
             if report is not None:
                 report.update(mode="skipped", message="已按原有规则分行。")
         originals = lines
-        for language in translation_languages(job):
+        for language in target_languages:
             try:
                 translated = translate_subtitle_lines(
                     originals, language, max_chars=max_chars, reference_job=job,
@@ -1099,18 +1100,20 @@ def _prepare_export(
                 if isinstance(translations, dict)
                 else None
             )
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) and extension not in {"srt", "vtt"}:
                 raise HTTPException(
                     status_code=400,
                     detail=f"没有“{language}”译文，无法导出。",
                 )
             export_job = copy.deepcopy(job)
-            export_job["translations"] = {language: entry}
+            export_job["translations"] = {language: entry} if isinstance(entry, dict) else {}
     subtitle_lines = None
     if extension in {"srt", "vtt"}:
         subtitle_lines = _prepare_subtitle_lines(
             export_job, smart=smart_subtitles, remove_fillers=remove_fillers,
             max_words=max_words, max_chars=max_chars, api_key=api_key,
+            target_languages=([language] if include_translation and language
+                              else translation_languages(export_job)),
             report=subtitle_report, export_id=export_id,
         )
     # AI calls may take minutes. Release the job lock while working on the
@@ -1277,30 +1280,21 @@ def export_dual_subtitles(
     with job_lock(job_id):
         job = _require_job(job_id)
         _require_done(job)
-        translations = job.get("translations")
         language = (translation_language or "").strip()
         if not language:
             available = translation_languages(job)
             if not available:
-                raise HTTPException(status_code=400, detail="任务没有可用译文。")
+                raise HTTPException(status_code=400, detail="请选择字幕翻译语言。")
             language = available[0]
-        entry = (
-            translations.get(language)
-            if isinstance(translations, dict)
-            else None
-        )
-        if not isinstance(entry, dict):
-            raise HTTPException(
-                status_code=400,
-                detail=f"没有“{language}”译文，无法导出。",
-            )
+        # Saved paragraph translations are optional reference material, never
+        # a prerequisite for choosing a subtitle translation language.
         export_job = copy.deepcopy(job)
-        export_job["translations"] = {language: entry}
 
     report: dict[str, Any] = {}
     lines = _prepare_subtitle_lines(
         export_job, smart=smart_subtitles, remove_fillers=remove_fillers,
         max_words=max_words, max_chars=max_chars, api_key=deepseek_api_key or "",
+        target_languages=[language],
         report=report, export_id=export_id,
     )
     with job_lock(job_id):

@@ -108,10 +108,71 @@ class SubtitleTranslationTests(unittest.TestCase):
 
 
 class SubtitleTranslationExportTests(unittest.TestCase):
+    def test_selected_language_does_not_require_saved_paragraph_translations(self):
+        with isolated_jobs_dir(), TestClient(main.app, base_url="http://127.0.0.1:8765") as client:
+            auth = {security.SESSION_HEADER: security.TOKEN, "X-Transcriptor-DeepSeek-Key": "synthetic"}
+            saved_variants = [None, {}, {"简体中文": {"texts": {}}},
+                              {"English": {"texts": {"p0001": "Optional reference"}}}]
+            for saved in saved_variants:
+                job = make_job("independent")
+                if saved is None:
+                    job.pop("translations")
+                else:
+                    job["translations"] = saved
+                save_job(job)
+                before = load_job(job["id"])
+                for language in ("简体中文", "English"):
+                    calls = []
+
+                    def request(system, body, *args, **kwargs):
+                        calls.append(body["task"])
+                        self.assertEqual(body["target_language"], language)
+                        self.assertEqual(body["reference_translation"],
+                                         ["Optional reference"]
+                                         if (saved or {}).get(language, {}).get("texts", {}).get("p0001") else [])
+                        return {"translations": [{"id": c["id"], "text": "Translated subtitle", "aligned": True}
+                                                 for c in body["cues"]]}
+
+                    with patch.object(subtitle_ai, "_request_json", side_effect=request):
+                        for ext in ("srt", "vtt"):
+                            with self.subTest(saved=saved, language=language, ext=ext):
+                                params = {"smart_subtitles": "false", "subtitle_format": ext,
+                                          "translation_language": language}
+                                response = client.get("/api/jobs/independent/subtitles/dual", params=params, headers=auth)
+                                self.assertEqual(response.status_code, 200, response.text)
+                                data = response.json()
+                                self.assertEqual(data["language"], language)
+                                self.assertIn("Translated subtitle", data["translation"])
+                                timestamps = lambda text: [s for s in text.splitlines() if "-->" in s]
+                                self.assertEqual(timestamps(data["original"]), timestamps(data["translation"]))
+                                single = client.get(f"/api/jobs/independent/export.{ext}", params=params, headers=auth)
+                                self.assertEqual(single.status_code, 200, single.text)
+                                self.assertIn("Translated subtitle", single.text)
+                                self.assertEqual(load_job(job["id"]), before)
+                    self.assertEqual(calls, ["translate_subtitles", "review_subtitle_translation"] * 4)
+
+                with patch.object(subtitle_ai, "_request_json") as request:
+                    original = client.get("/api/jobs/independent/export.srt", params={
+                        "include_translation": "false", "translation_language": "English",
+                    }, headers=auth)
+                    self.assertEqual(original.status_code, 200, original.text)
+                    self.assertNotIn("Translated subtitle", original.text)
+                    request.assert_not_called()
+
+    def test_missing_key_reports_subtitle_translation_error_without_full_translation(self):
+        with isolated_jobs_dir(), TestClient(main.app, base_url="http://127.0.0.1:8765") as client:
+            save_job(make_job("no-key"))
+            with patch.object(subtitle_ai, "_request_json") as request:
+                response = client.get("/api/jobs/no-key/subtitles/dual", params={
+                    "translation_language": "简体中文", "smart_subtitles": "false",
+                }, headers={security.SESSION_HEADER: security.TOKEN})
+                self.assertEqual(response.status_code, 502, response.text)
+                self.assertIn("API Key", response.json()["detail"])
+                request.assert_not_called()
+
     def test_failed_translation_or_review_blocks_all_formats_and_preserves_files(self):
         with isolated_jobs_dir() as (_, jobs), TestClient(main.app, base_url="http://127.0.0.1:8765") as client:
             job = make_job("alignment")
-            job["translations"] = {"Chinese": {"texts": {"p0001": "旧的段落译文"}}}
             save_job(job)
             before = load_job(job["id"])
             folder = jobs / job["id"]
@@ -125,7 +186,9 @@ class SubtitleTranslationExportTests(unittest.TestCase):
                     return {"translations": [{"id": c["id"], "text": "新的译文", "aligned": True} for c in body["cues"]]}
                 with patch.object(subtitle_ai, "_request_json", side_effect=request):
                     for path in ("export.srt", "export.vtt", "subtitles/dual"):
-                        response = client.get(f"/api/jobs/alignment/{path}", params={"smart_subtitles": "false"}, headers=auth)
+                        response = client.get(f"/api/jobs/alignment/{path}", params={
+                            "smart_subtitles": "false", "translation_language": "简体中文",
+                        }, headers=auth)
                         self.assertEqual(response.status_code, 502, response.text)
                         self.assertIn("未完成", response.json()["detail"])
                         self.assertEqual(old_file.read_text(), "existing file")
@@ -161,7 +224,6 @@ class SubtitleTranslationExportTests(unittest.TestCase):
     def test_concurrent_job_edit_rejects_stale_dual_result(self):
         with isolated_jobs_dir(), TestClient(main.app, base_url="http://127.0.0.1:8765") as client:
             job = make_job("changed")
-            job["translations"] = {"Chinese": {"texts": {"p0001": "旧译文"}}}
             save_job(job)
             def translate(lines, *args, **kwargs):
                 changed = copy.deepcopy(job)
@@ -169,7 +231,9 @@ class SubtitleTranslationExportTests(unittest.TestCase):
                 save_job(changed)
                 return [(s, e, "新译文", who) for s, e, _, who in lines]
             with patch.object(main, "translate_subtitle_lines", side_effect=translate):
-                result = client.get("/api/jobs/changed/subtitles/dual?smart_subtitles=false", headers={security.SESSION_HEADER: security.TOKEN})
+                result = client.get("/api/jobs/changed/subtitles/dual", params={
+                    "smart_subtitles": "false", "translation_language": "简体中文",
+                }, headers={security.SESSION_HEADER: security.TOKEN})
             self.assertEqual(result.status_code, 409)
             self.assertEqual(load_job(job["id"])["title"], "Edited during export")
 
