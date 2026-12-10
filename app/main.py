@@ -48,6 +48,7 @@ from .pipeline import run_pipeline
 from .secrets import pop_job_secrets, set_job_secret
 from .segmentation import SegmentationError, semantic_paragraph_breaks
 from .subtitle_ai import smart_subtitle_lines
+from .subtitle_alignment import prepare_subtitle_timing
 from .subtitle_progress import get_stage, track_progress
 from .subtitle_translation import SubtitleTranslationError, translate_subtitle_lines
 from .subtitles import (
@@ -1035,15 +1036,30 @@ def _prepare_subtitle_lines(
     # Shared across languages and phases, below the desktop's 600-second limit.
     deadline = time.monotonic() + 500
     with track_progress(job["id"], export_id) as on_progress:
+        timed_job, timing = prepare_subtitle_timing(
+            job, deadline=deadline - 240, on_progress=on_progress,
+        )
         if smart or remove_fillers:
             lines = smart_subtitle_lines(
-                job, remove_fillers=remove_fillers, max_words=max_words,
-                max_chars=max_chars, report=report, on_progress=on_progress, **options,
+                timed_job, remove_fillers=remove_fillers, max_words=max_words,
+                max_chars=max_chars, report=report, on_progress=on_progress, deadline=deadline, **options,
             )
         else:
-            lines = export_subtitle_lines(job)
+            lines = export_subtitle_lines(timed_job)
             if report is not None:
                 report.update(mode="skipped", message="已按原有规则分行。")
+        if report is not None:
+            report["alignment"] = timing
+            # A malformed display-token mapping must not masquerade as aligned.
+            complete = timing["complete"] and (not (smart or remove_fillers)
+                       or report.get("timing") == "acoustic" or report.get("mode") == "skipped")
+            report["timing"] = timing["timing"] if complete else "estimated"
+            if not complete:
+                if report.get("mode") in {"ai", "skipped"}:
+                    report["mode"] = "partial"
+                report["message"] = (timing["message"] or "部分字幕未能使用词级时间，仍按估算时间导出。") + " " + report.get("message", "")
+        if any(end <= start for start, end, _, _ in lines):
+            raise HTTPException(status_code=502, detail="部分字幕的时间范围无效，请重新导出。")
         originals = lines
         for language in target_languages:
             try:

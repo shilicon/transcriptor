@@ -5,6 +5,7 @@ from typing import Any, Iterator
 
 from .audio_activity import audio_activity_end
 from .utils import job_dir
+from .word_timing import partition_words, validated_words
 
 MAX_SUBTITLE_CHARS = 42
 BREAK_CHARS = "，。！？；、,.!?;:： "
@@ -102,9 +103,21 @@ def _timed_lines(
     end: float,
     speaker_id: str = "",
     split: bool = True,
+    words: list[dict[str, Any]] | None = None,
 ) -> Iterator[tuple[float, float, str, str]]:
     chunks = _split_text(text) if split else [_clean(text)]
     if not chunks:
+        return
+    timed_parts = partition_words(chunks, words)
+    if (timed_parts is None or any(part[-1]["end"] <= part[0]["start"] for part in timed_parts)) and validated_words(text, words):
+        # A display limit can cut through an indivisible spoken word (URLs or
+        # Chinese tokens). Keep its acoustic interval instead of estimating a
+        # new boundary inside the word.
+        chunks = [_clean(text)]
+        timed_parts = partition_words(chunks, words)
+    if timed_parts and all(part[-1]["end"] > part[0]["start"] for part in timed_parts):
+        for chunk, part in zip(chunks, timed_parts):
+            yield part[0]["start"], part[-1]["end"], chunk, speaker_id
         return
     start = max(0.0, float(start or 0))
     end = float(end if end is not None else start)
@@ -149,59 +162,39 @@ def _bounded_times(
     return start_value, end_value
 
 
+def subtitle_source_segments(job: dict[str, Any]) -> list[dict[str, Any]]:
+    """A bounded copy of the source, preserving valid acoustic word data."""
+    duration = _audio_duration(job)
+    for source in (job.get("segments") or [], job.get("paragraphs") or []):
+        result = []
+        for item in sorted(source, key=lambda item: float(item.get("start") or 0)):
+            times = _bounded_times(item.get("start"), item.get("end"), duration)
+            text = _clean(item.get("text"))
+            if times is None or not text:
+                continue
+            segment = {**item, "start": times[0], "end": times[1], "text": text}
+            words = validated_words(text, item.get("words"))
+            if words and words[-1]["end"] <= times[1] + 0.02:
+                segment.update(words=words, start=words[0]["start"], end=words[-1]["end"])
+            else:
+                segment.pop("words", None)
+            result.append(segment)
+        if result:
+            return result
+    return []
+
+
+def lines_from_segments(segments: list[dict[str, Any]], *, split: bool = True):
+    return [line for segment in segments for line in _timed_lines(
+        segment["text"], segment["start"], segment["end"],
+        str(segment.get("speaker_id") or ""), split=split, words=segment.get("words"),
+    )]
+
+
 def subtitle_lines(
     job: dict[str, Any], *, split: bool = True,
 ) -> list[tuple[float, float, str, str]]:
-    duration = _audio_duration(job)
-    segments = job.get("segments") or []
-    if isinstance(segments, list) and segments:
-        lines: list[tuple[float, float, str, str]] = []
-        for segment in sorted(segments, key=lambda item: float(item.get("start") or 0)):
-            if not isinstance(segment, dict):
-                continue
-            times = _bounded_times(
-                segment.get("start"),
-                segment.get("end"),
-                duration,
-            )
-            if times is None:
-                continue
-            lines.extend(
-                _timed_lines(
-                    segment.get("text", ""),
-                    times[0],
-                    times[1],
-                    str(segment.get("speaker_id") or ""),
-                    split=split,
-                )
-            )
-        if lines:
-            return lines
-
-    lines = []
-    for paragraph in sorted(
-        job.get("paragraphs") or [],
-        key=lambda item: float(item.get("start") or 0),
-    ):
-        if not isinstance(paragraph, dict):
-            continue
-        times = _bounded_times(
-            paragraph.get("start"),
-            paragraph.get("end"),
-            duration,
-        )
-        if times is None:
-            continue
-        lines.extend(
-            _timed_lines(
-                paragraph.get("text", ""),
-                times[0],
-                times[1],
-                str(paragraph.get("speaker_id") or ""),
-                split=split,
-            )
-        )
-    return lines
+    return lines_from_segments(subtitle_source_segments(job), split=split)
 
 
 def _timestamp(seconds: float, separator: str) -> str:
@@ -245,20 +238,30 @@ def _trim_repeated_hallucination_tail(
     return lines[:-count] if count >= 3 else lines
 
 
-def export_subtitle_lines(
-    job: dict[str, Any], *, split: bool = True,
-) -> list[tuple[float, float, str, str]]:
-    lines = subtitle_lines(job, split=split)
+def export_subtitle_segments(job: dict[str, Any]) -> list[dict[str, Any]]:
+    segments = subtitle_source_segments(job)
     try:
         cutoff = audio_activity_end(job_dir(job.get("id")) / "audio.wav")
     except ValueError:
         cutoff = None
     if cutoff is not None:
-        # Use the audio, regardless of whether the hallucinated words repeat.
-        # Do not change stored transcript text or translation alignment.
-        return [(start, min(end, cutoff), text, speaker)
-                for start, end, text, speaker in lines if start < cutoff]
-    return _trim_repeated_hallucination_tail(lines)
+        result = []
+        for segment in segments:
+            if segment["start"] >= cutoff:
+                continue
+            segment["end"] = min(segment["end"], cutoff)
+            if segment.get("words") and segment["words"][-1]["end"] > cutoff:
+                segment.pop("words")
+            result.append(segment)
+        return result
+    kept = _trim_repeated_hallucination_tail(lines_from_segments(segments, split=False))
+    return segments[:len(kept)]
+
+
+def export_subtitle_lines(
+    job: dict[str, Any], *, split: bool = True,
+) -> list[tuple[float, float, str, str]]:
+    return lines_from_segments(export_subtitle_segments(job), split=split)
 
 
 def split_bilingual_lines(
@@ -381,6 +384,10 @@ def sync_subtitle_segments(
             weights = [max(1, len(_clean(segment.get("text")))) for segment in group]
             for segment, chunk in zip(group, _split_by_weights(text, weights)):
                 segment["text"] = chunk
+
+        for segment in group:
+            if not validated_words(segment["text"], segment.get("words")):
+                segment.pop("words", None)
 
         speaker_id = str(paragraph.get("speaker_id") or "")
         if speaker_id:

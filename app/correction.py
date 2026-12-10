@@ -10,6 +10,7 @@ from typing import Any, Callable
 import httpx
 
 from .config import DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MODEL
+from .terminology import GPU_MODELS, model_spans, normalize_model_names
 
 ProgressFn = Callable[[str, float], None]
 
@@ -20,7 +21,7 @@ GLOSSARY_TERMS = [
     "Sigrity", "Virtuoso", "Innovus", "Verisium", "Celsius EC",
     "Reality", "Fidelity", "Nastran", "Adams", "MuJoCo", "VTD",
     "ANSA", "META", "Intelligent System Design", "AI",
-]
+] + list(GPU_MODELS) + ["NVIDIA", "GPU", "CUDA"]
 MAX_BATCH = 15
 MAX_EDITS_PER_PARAGRAPH = 5
 MIN_CONFIDENCE = 0.9
@@ -72,11 +73,14 @@ def _system_prompt() -> str:
 - 改写、润色、调整语序、总结、补充解释
 - 删除口语词、语气词、重复表达
 - 合并或拆分段落
-- 改变说话人、数字、日期、时间戳、百分比、型号
+- 改变说话人、数字、日期、时间戳、百分比、型号身份
 - 用同义词替换原本合理的词
 - 删除整句或增加整句
 
 不确定时不要修改。宁可漏改，不可错改。
+允许将确定的型号规范为正确的大小写与空格，例如 GPU 语境中的
+“eight a 100 GPUs” → “eight A100 GPUs”。A100 是型号，eight 是数量；
+不得改成 800 GPUs，也不得把 A100 改成 H100。保留数量及型号中的所有数字。
 
 术语表：
 {", ".join(GLOSSARY_TERMS)}
@@ -247,6 +251,10 @@ def _validate_edit(
     if len(candidate) and not (min_ratio <= len(candidate) / max(1, len(text)) <= 1.20):
         return None
     if _numbers(candidate) != _numbers(text):
+        return None
+    original_models = [m[0].upper() for m in model_spans(normalize_model_names(text))]
+    candidate_models = [m[0].upper() for m in model_spans(normalize_model_names(candidate))]
+    if original_models != candidate_models:
         return None
     if _negation_tokens(candidate) != _negation_tokens(text):
         return None

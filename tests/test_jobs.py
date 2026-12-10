@@ -809,6 +809,7 @@ class PipelineRawTextTests(unittest.TestCase):
             self.assertEqual(loaded["raw_segments"][0]["text"], raw)
             self.assertEqual(loaded["paragraphs"][0]["raw_text"], raw)
             self.assertEqual(loaded["paragraphs"][0]["text"], "We use ChipStack every day.")
+            self.assertEqual(loaded["segments"][0]["text"], "We use ChipStack every day.")
             self.assertEqual(
                 loaded["paragraphs"][0]["formatted_text"],
                 "We use ChipStack every day.",

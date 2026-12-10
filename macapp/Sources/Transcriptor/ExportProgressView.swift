@@ -7,7 +7,7 @@ struct ExportProgressInfo: Identifiable {
     private(set) var stage: SubtitleExportStage = .preparing
 
     static func subtitles(removeFillers: Bool, includeTranslation: Bool) -> Self {
-        var steps: [SubtitleExportStage] = []
+        var steps: [SubtitleExportStage] = [.aligningAudio]
         if removeFillers { steps.append(.removingFillers) }
         steps.append(.segmenting)
         if includeTranslation {
@@ -127,6 +127,7 @@ struct ExportProgressView: View {
     private func milestoneLabel(_ stage: SubtitleExportStage) -> String {
         switch stage {
         case .preparing: return "准备"
+        case .aligningAudio: return "时间对齐"
         case .removingFillers: return "去水词"
         case .segmenting: return "AI 语义分行"
         case .translatingSubtitles: return "翻译字幕"

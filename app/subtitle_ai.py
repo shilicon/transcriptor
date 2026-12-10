@@ -11,7 +11,8 @@ from typing import Any, Callable
 import httpx
 
 from .config import DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MODEL
-from .subtitles import export_subtitle_lines
+from .subtitles import export_subtitle_lines, export_subtitle_segments
+from .word_timing import display_word_times
 
 
 class SubtitleAIError(RuntimeError):
@@ -53,6 +54,7 @@ class Word:
     source: int
     joiner: str = " "
     section: int = 0
+    acoustic: bool = False
 
 
 def _text(words: list[Word]) -> str:
@@ -71,28 +73,41 @@ def _mandatory_break(left: Word, right: Word) -> bool:
             or right.start - left.end > MAX_GAP_SECONDS)
 
 
-def _words(source: list[SubtitleLine], max_chars: int) -> list[Word]:
+def _words(source: list[SubtitleLine], max_chars: int,
+           timings: list[list[dict[str, Any]] | None] | None = None) -> list[Word]:
     """Keep every word available as a boundary, retaining source timing anchors.
 
-    These are character-interpolated times, not acoustic word alignments. Only
-    an indivisible token longer than the hard limit needs emergency slicing.
+    Use acoustic anchors when present. Estimated times remain available for
+    legacy/error fallback, which the export report explicitly identifies.
     """
     result = []
     for source_id, (start, end, rows, speaker) in enumerate(source):
         text = rows.split("\n", 1)[0].strip()
         matches = list(re.finditer(r"\S+", text))
+        anchors = display_word_times([match.group() for match in matches], timings[source_id]) if timings else None
         for index, match in enumerate(matches):
             stop = matches[index + 1].start() if index + 1 < len(matches) else len(text)
             for offset in range(match.start(), match.end(), max_chars):
                 part_end = min(match.end(), offset + max_chars)
                 time_end = stop if part_end == match.end() else part_end
+                acoustic = anchors is not None and len(match.group()) <= max_chars
+                if acoustic:
+                    part_start, part_stop = anchors[index]
+                elif anchors:
+                    word_start, word_end = anchors[index]
+                    part_start = word_start + (word_end - word_start) * (offset - match.start()) / len(match.group())
+                    part_stop = word_start + (word_end - word_start) * (part_end - match.start()) / len(match.group())
+                else:
+                    part_start = start + (end - start) * offset / len(text)
+                    part_stop = start + (end - start) * time_end / len(text)
                 result.append(Word(
                     text=text[offset:part_end],
-                    start=start + (end - start) * offset / len(text),
-                    end=start + (end - start) * time_end / len(text),
+                    start=part_start,
+                    end=part_stop,
                     speaker=speaker,
                     source=source_id,
                     joiner=" " if offset == match.start() else "",
+                    acoustic=acoustic,
                 ))
     section = 0
     anchored = []
@@ -470,7 +485,8 @@ def _request_breaks(
              "duration_seconds": round(words[end - 1].end - words[start].start, 2)}
             for start, end in _groups(required, len(words))
         ],
-        "timing": "estimated from source segments, not acoustic word alignment",
+        "timing": "acoustic word alignment" if all(word.acoustic for word in words)
+                  else "includes estimated source-segment times",
     }
     if draft is not None:
         system += (
@@ -669,7 +685,8 @@ def _report(
         message += " " + " ".join(unique_errors[:2])
     report.update(mode=mode, message=message, total_batches=total, ai_batches=ai,
                   reviewed_batches=reviewed, fallback_batches=fallback,
-                  errors=unique_errors, timing="estimated")
+                  errors=unique_errors)
+    report.setdefault("timing", "estimated")
 
 
 def smart_subtitle_lines(
@@ -679,10 +696,13 @@ def smart_subtitle_lines(
     report: dict[str, Any] | None = None,
     remove_fillers: bool = False,
     on_progress: Callable[[str], None] | None = None,
+    deadline: float | None = None,
 ) -> list[SubtitleLine]:
     if report is None:
         report = {}
+    segments = export_subtitle_segments(job)
     source = export_subtitle_lines(job, split=False)
+    report["timing"] = "acoustic" if segments and all(s.get("words") for s in segments) else "estimated"
     text = " ".join(line[2].split("\n", 1)[0] for line in source)
     word_count = len(WORD_RE.findall(text))
     if (not source or max_words < 1 or max_chars < 1 or not word_count or (word_count < 3 and not remove_fillers)
@@ -694,8 +714,10 @@ def smart_subtitle_lines(
             if source:
                 report.update(mode="partial", message="AI 去水词目前仅支持英文字幕，本次未清理水词，保留原文。")
         return export_subtitle_lines(job)
-    words = _words(source, max_chars)
-    deadline = time.monotonic() + EXPORT_AI_SECONDS
+    timings = [segment.get("words") for segment in segments] if len(segments) == len(source) else None
+    words = _words(source, max_chars, timings)
+    report["timing"] = "acoustic" if all(word.acoustic for word in words) else "estimated"
+    deadline = min(deadline or float("inf"), time.monotonic() + EXPORT_AI_SECONDS)
     cleanup = None
     cleanup_errors: list[str] = []
     if remove_fillers:
