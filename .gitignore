@@ -21,6 +21,9 @@ data/test-server.pid
 data/*.log
 data/*.pid
 
+# 本地测试音频与运行产物
+local_test/
+
 # yt-dlp cookies（包含 YouTube 登录凭据，不要提交）
 cookies.txt
 youtube-cookies.txt
