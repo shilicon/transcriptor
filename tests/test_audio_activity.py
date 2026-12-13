@@ -99,7 +99,10 @@ class AudioActivityTests(unittest.TestCase):
             path = Path(tmp) / "audio.wav"
             write_audio(path, [1000, 0, 0, 0])
             result = {"segments": [
-                {"start": 0, "end": 1, "text": "Real speech."},
+                {"start": 0, "end": 1, "text": "Real speech.", "words": [
+                    {"word": "Real", "start": 0, "end": .4},
+                    {"word": " speech.", "start": .4, "end": 1},
+                ]},
                 {"start": 2, "end": 3, "text": "you", "no_speech_prob": 0},
                 {"start": 3, "end": 5, "text": "Thank you.", "no_speech_prob": 0},
             ]}
@@ -110,6 +113,8 @@ class AudioActivityTests(unittest.TestCase):
             ):
                 segments = transcribe(path, "test")
             self.assertEqual([s["text"] for s in segments], ["Real speech."])
+            self.assertTrue(whisper.transcribe.call_args.kwargs["word_timestamps"])
+            self.assertEqual(segments[0]["words"], result["segments"][0]["words"])
 
 
 if __name__ == "__main__":

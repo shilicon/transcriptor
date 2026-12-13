@@ -53,7 +53,7 @@ class JobLifecycleTests(unittest.TestCase):
                 patch.object(pipeline, "probe_duration", return_value=10),
                 patch.object(pipeline, "extract_audio"),
                 patch.object(pipeline, "transcribe", side_effect=fake_transcribe),
-                patch.object(pipeline, "diarize_segments", return_value=([0], 1)),
+                patch.object(pipeline, "diarize_turns", side_effect=lambda segments, *a, **kw: (segments, [0], 1)),
             ):
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     future = pool.submit(pipeline.run_pipeline, job_id)
@@ -354,6 +354,33 @@ class CorruptJobTests(unittest.TestCase):
 
 
 class ParagraphFormattingPipelineTests(unittest.TestCase):
+    def test_refined_speaker_turns_reach_paragraphs_subtitles_and_exports(self):
+        with isolated_jobs_dir():
+            job_id = "speaker-boundaries"
+            job = make_job(job_id, "queued")
+            job["settings"]["num_speakers"] = 2
+            job["speaker_names"] = ["Host", "Guest"]
+            save_job(job)
+            (job_dir(job_id) / "input.wav").write_bytes(b"synthetic")
+            original = [{"start": 0, "end": 8, "text": "A question? An answer."}]
+            turns = [{"start": 0, "end": 3, "text": "A question?"},
+                     {"start": 3, "end": 8, "text": "An answer."}]
+            with patch.object(pipeline, "probe_duration", return_value=8), \
+                 patch.object(pipeline, "extract_audio"), \
+                 patch.object(pipeline, "transcribe", return_value=original), \
+                 patch.object(pipeline, "diarize_turns", return_value=(turns, [0, 1], 2)):
+                pipeline.run_pipeline(job_id)
+            result = load_job(job_id)
+            self.assertEqual(result["status"], "done")
+            self.assertEqual(result["segments_count"], 2)
+            self.assertEqual(result["stats"]["segments"], 2)
+            for key in ("raw_segments", "segments", "paragraphs"):
+                self.assertEqual([s["speaker_id"] for s in result[key]], ["S1", "S2"])
+                self.assertEqual([s["text"] for s in result[key]], ["A question?", "An answer."])
+            exported = (job_dir(job_id) / "transcript.md").read_text()
+            self.assertIn("Host｜00:00", exported)
+            self.assertIn("Guest｜00:03", exported)
+
     def test_pipeline_caps_long_speaker_turns_near_ten_sentences(self):
         with isolated_jobs_dir():
             job_id = "format-pipeline"
@@ -378,8 +405,8 @@ class ParagraphFormattingPipelineTests(unittest.TestCase):
                 patch.object(pipeline, "transcribe", return_value=segments),
                 patch.object(
                     pipeline,
-                    "diarize_segments",
-                    return_value=([0] * len(segments), 1),
+                    "diarize_turns",
+                    return_value=(segments, [0] * len(segments), 1),
                 ),
             ):
                 pipeline.run_pipeline(job_id)
@@ -431,8 +458,8 @@ class ParagraphFormattingPipelineTests(unittest.TestCase):
                 patch.object(pipeline, "transcribe", return_value=segments),
                 patch.object(
                     pipeline,
-                    "diarize_segments",
-                    return_value=([0] * len(segments), 1),
+                    "diarize_turns",
+                    return_value=(segments, [0] * len(segments), 1),
                 ),
                 patch.object(
                     pipeline,
@@ -800,7 +827,7 @@ class PipelineRawTextTests(unittest.TestCase):
                     "transcribe",
                     return_value=[{"start": 0, "end": 10, "text": raw}],
                 ),
-                patch.object(pipeline, "diarize_segments", return_value=([0], 1)),
+                patch.object(pipeline, "diarize_turns", side_effect=lambda segments, *a, **kw: (segments, [0], 1)),
             ):
                 pipeline.run_pipeline(job_id)
 

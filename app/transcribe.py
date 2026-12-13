@@ -101,7 +101,7 @@ def transcribe(
             language=language or None,
             task="transcribe",
             temperature=0.0,
-            word_timestamps=False,
+            word_timestamps=True,
             condition_on_previous_text=False,
             initial_prompt=initial_prompt or None,
             verbose=False,
@@ -125,7 +125,13 @@ def transcribe(
             end = min(end, cutoff)
         if segment.get("no_speech_prob", 0) > 0.85 and len(text) < 8:
             continue
-        segments.append({"start": start, "end": end, "text": text})
+        item = {"start": start, "end": end, "text": text}
+        # Keep word alignment for acoustic speaker-change refinement. The
+        # diarizer validates it and falls back to the original chunk if absent
+        # or inconsistent; it never invents word times from character counts.
+        if isinstance(segment.get("words"), list):
+            item["words"] = segment["words"]
+        segments.append(item)
 
     if not segments:
         raise TranscriptionError("没有识别到语音内容。")

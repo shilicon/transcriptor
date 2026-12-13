@@ -19,7 +19,7 @@ from .correction import (
     CorrectionError,
     correct_paragraphs,
 )
-from .diarize import diarize_segments
+from .diarize import diarize_turns
 from .download import download_audio
 from .exporters import write_exports
 from .formatting import build_paragraphs, build_speakers, split_segments_at_sentences
@@ -166,7 +166,7 @@ def run_pipeline(job_id: str) -> None:
         _commit(job, {"segments_count", "raw_segments", "segments"})
 
         _update(job, "转写完成，准备说话人分离", 58)
-        speaker_indices, speaker_count = diarize_segments(
+        segments, speaker_indices, speaker_count = diarize_turns(
             segments,
             wav_path,
             int(job["settings"].get("num_speakers", 2)),
@@ -174,6 +174,14 @@ def run_pipeline(job_id: str) -> None:
         )
         if is_job_deleted(job_id):
             return
+
+        raw_segments = [
+            {"start": float(segment["start"]), "end": float(segment["end"]),
+             "text": segment["text"], "speaker_id": ""}
+            for segment in segments
+        ]
+        subtitle_segments = copy.deepcopy(raw_segments)
+        job["segments_count"] = len(segments)
 
         names = list(job.get("speaker_names") or [])
         while len(names) < speaker_count:
@@ -190,7 +198,7 @@ def run_pipeline(job_id: str) -> None:
         subtitle_segments = split_segments_at_sentences(subtitle_segments)
         job["raw_segments"] = raw_segments
         job["segments"] = subtitle_segments
-        _commit(job, {"speakers", "raw_segments", "segments"})
+        _commit(job, {"speakers", "raw_segments", "segments", "segments_count"})
 
         secrets = pop_job_secrets(job_id)
         api_key = (
