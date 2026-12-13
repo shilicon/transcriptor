@@ -55,7 +55,7 @@ class SubtitleTranslationTests(unittest.TestCase):
         invalid = [None, {}, {"translations": []}, {"translations": good[:1]},
                    {"translations": good + good[:1]}]
         for field, value in [("id", True), ("id", "1"), ("id", 99), ("text", ""),
-                             ("text", None), ("text", "。"), ("text", "_"), ("text", "二〇二六年"),
+                             ("text", None), ("text", "。"), ("text", "_"),
                              ("text", "2026" + "字" * 80), ("aligned", False), ("aligned", "true")]:
             altered = copy.deepcopy(good)
             altered[0][field] = value
@@ -68,6 +68,65 @@ class SubtitleTranslationTests(unittest.TestCase):
                     with self.assertRaises(translation.SubtitleTranslationError):
                         translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic")
 
+    def test_chinese_numeral_equivalent_is_accepted(self):
+        lines = [(0, 1, "In 2026", "S1")]
+        calls = []
+
+        def request(system, body, *args, **kwargs):
+            calls.append(body["task"])
+            return {
+                "translations": [
+                    {"id": 1, "text": "在二〇二六年", "aligned": True}
+                ]
+            }
+
+        with patch.object(subtitle_ai, "_request_json", side_effect=request):
+            result = translation.translate_subtitle_lines(
+                lines,
+                "简体中文",
+                api_key="synthetic",
+            )
+        self.assertEqual(result[0][2], "在二〇二六年")
+        self.assertEqual(calls, ["translate_subtitles", "review_subtitle_translation"])
+
+    def test_review_number_mismatch_keeps_validated_draft(self):
+        lines = [(0, 1, "There are 100 chips", "S1")]
+        calls, report = [], {}
+
+        def request(system, body, *args, **kwargs):
+            calls.append(body["task"])
+            if body["task"] == "translate_subtitles":
+                return {
+                    "translations": [
+                        {"id": 1, "text": "这里有一百个芯片"}
+                    ]
+                }
+            return {
+                "translations": [
+                    {"id": 1, "text": "这里有很多个芯片", "aligned": True}
+                ]
+            }
+
+        with patch.object(subtitle_ai, "_request_json", side_effect=request):
+            result = translation.translate_subtitle_lines(
+                lines,
+                "简体中文",
+                api_key="synthetic",
+                report=report,
+            )
+        self.assertEqual(result[0][2], "这里有一百个芯片")
+        self.assertEqual(calls, ["translate_subtitles",
+                                 "review_subtitle_translation",
+                                 "review_subtitle_translation"])
+        self.assertEqual(
+            report["subtitle_translations"][0]["status"],
+            "partial",
+        )
+        self.assertEqual(
+            report["subtitle_translations"][0]["review_fallbacks"],
+            1,
+        )
+
     def test_failed_translation_retries_only_its_batch_with_feedback(self):
         calls = []
         def request(system, body, *args, **kwargs):
@@ -79,6 +138,62 @@ class SubtitleTranslationTests(unittest.TestCase):
             translation.translate_subtitle_lines([(0, 1, "Hello", "S1")], "Chinese", api_key="synthetic")
         self.assertEqual(len(calls), 3)
         self.assertIn("previous_error", calls[1])
+
+    def test_repairs_only_failed_cue_with_actual_bad_text_and_filters_reference(self):
+        lines = [(1060, 1062, "Hello", "S1"),
+                 (1069.732, 1075.621, "14 hours on eight a 100 GPUs", "S1"),
+                 (1076, 1078, "to generate data", "S1")]
+        reference = {"paragraphs": [{"id": "p1", "start": 1069, "end": 1076,
+                                     "text": lines[1][2]}],
+                     "translations": {"Chinese": {"texts": {"p1": "14小时在800块GPU上"}}}}
+        calls = []
+
+        def request(system, body, *args, **kwargs):
+            calls.append(copy.deepcopy(body))
+            self.assertEqual(body["reference_translation"], [])
+            self.assertIn("A100", system)
+            if len(calls) == 1:
+                return {"translations": [{"id": 1, "text": "你好"},
+                                         {"id": 2, "text": "14小时在800块GPU上"},
+                                         {"id": 3, "text": "来生成数据"}]}
+            if len(calls) == 2:
+                self.assertEqual([c["id"] for c in body["cues"]], [2])
+                self.assertEqual(body["repairs"][0]["failed_translation"], "14小时在800块GPU上")
+                self.assertIn("A100", body["repairs"][0]["problem"])
+                self.assertEqual(body["repair_context"][0]["before"][0]["original"], "Hello")
+                return {"translations": [{"id": 2, "text": "在8块A100 GPU上花了14小时"}]}
+            return {"translations": [{"id": c["id"], "text": c["translation"], "aligned": True} for c in body["cues"]]}
+
+        with patch.object(subtitle_ai, "_request_json", side_effect=request):
+            result = translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic", reference_job=reference)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(result[1], (1069.732, 1075.621, "在8块A100 GPU上花了14小时", "S1"))
+        self.assertEqual(result[0][2], "你好")
+
+    def test_review_preserves_successful_cues_and_marks_partial_for_confirmation(self):
+        lines = [(0, 1, "Hello", "S1"), (1, 2, "8 A100 GPUs", "S1")]
+        report, review_ids = {"mode": "ai"}, []
+
+        def request(system, body, *args, **kwargs):
+            review = body["task"] == "review_subtitle_translation"
+            if review:
+                review_ids.append([c["id"] for c in body["cues"]])
+            return {"translations": [{"id": c["id"], "aligned": True,
+                                      "text": (("您好" if review else "你好") if c["id"] == 1
+                                               else ("800块GPU" if review else "8块A100 GPU"))}
+                                     for c in body["cues"]]}
+
+        with patch.object(subtitle_ai, "_request_json", side_effect=request):
+            result = translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic", report=report)
+        self.assertEqual([line[2] for line in result], ["您好", "8块A100 GPU"])
+        self.assertEqual(review_ids, [[1, 2], [2]])
+        self.assertEqual(report["mode"], "partial")
+        self.assertEqual(report["subtitle_translations"][0]["fallback_cue_ids"], [2])
+
+    def test_persistent_failure_identifies_cue_time_and_source(self):
+        with patch.object(subtitle_ai, "_request_json", return_value={"translations": [{"id": 1, "text": "800块GPU"}]}):
+            with self.assertRaisesRegex(translation.SubtitleTranslationError, r"17:49.*eight A100 GPUs.*A100"):
+                translation.translate_subtitle_lines([(1069.732, 1075, "eight A100 GPUs", "S1")], "Chinese", api_key="synthetic")
 
     def test_context_crosses_batches_but_only_requested_ids_are_returned(self):
         lines = [(i, i + 1, f"Sentence {i}", "S1") for i in range(6)]

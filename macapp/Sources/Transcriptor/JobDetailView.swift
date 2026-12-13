@@ -12,7 +12,7 @@ private struct SubtitleExportWarningView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("AI 字幕处理未全部完成", systemImage: "exclamationmark.triangle.fill")
+            Label("字幕处理未全部完成", systemImage: "exclamationmark.triangle.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
             ScrollView {
@@ -82,7 +82,7 @@ struct JobDetailView: View {
                 if let report = exportReport, exportReportJobID == current.id {
                     Card {
                         VStack(alignment: .leading, spacing: 6) {
-                            Label(report.requiresConfirmation ? "字幕已导出（AI 未全部完成）" : "字幕已导出", systemImage: report.mode == "ai"
+                            Label(report.requiresConfirmation ? "字幕已导出（部分处理未完成）" : "字幕已导出", systemImage: report.mode == "ai"
                                   ? "checkmark.circle" : "exclamationmark.circle")
                                 .foregroundStyle(report.mode == "ai" ? Color.green : Color.orange)
                             Text(report.message)

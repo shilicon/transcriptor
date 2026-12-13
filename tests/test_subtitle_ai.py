@@ -415,7 +415,7 @@ class DualSubtitleExportTests(unittest.TestCase):
             }
             save_job(job)
 
-            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report, remove_fillers=False, on_progress=None):
+            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report, remove_fillers=False, on_progress=None, deadline=None):
                 report.update(mode="partial", message="部分使用规则分行。")
                 return [
                     (0.0, 1.0, "Hello", "S1"),
@@ -522,7 +522,7 @@ class SmartSubtitleExportTests(unittest.TestCase):
             save_job(job)
             captured = {}
 
-            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report, remove_fillers=False, on_progress=None):
+            def fake_lines(export_job, max_words, max_chars, api_key, base_url, model, report, remove_fillers=False, on_progress=None, deadline=None):
                 report.update(mode="ai", message="AI 语义分行与复审已完成。")
                 captured.update(
                     {
@@ -559,7 +559,8 @@ class SmartSubtitleExportTests(unittest.TestCase):
                     )
             self.assertEqual(response.status_code, 200)
             report = json.loads(response.headers["X-Transcriptor-Subtitle-Report"])
-            self.assertEqual(report["mode"], "ai")
+            self.assertEqual(report["mode"], "partial")  # fixture has no audio
+            self.assertIn("时间对齐未完成", report["message"])
             self.assertEqual(captured["max_words"], 7)
             self.assertEqual(captured["max_chars"], 65)
             self.assertEqual(captured["api_key"], "sk-synthetic")

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from difflib import SequenceMatcher
+from typing import Any, Callable
 
+from .terminology import normalize_model_names
 from .utils import sentence_count
+from .word_timing import partition_words
 
 SPEAKER_COLORS = ["#0f766e", "#b45309", "#1d4ed8", "#9d174d"]
 
@@ -54,7 +57,59 @@ _COMPILED_GLOSSARY = [
 def apply_glossary(text: str) -> str:
     for regex, replacement in _COMPILED_GLOSSARY:
         text = regex.sub(replacement, text)
-    return text
+    return normalize_model_names(text)
+
+
+def normalize_segment_terms(
+    segments: list[dict[str, Any]], normalize: Callable[[str], str],
+) -> list[dict[str, Any]]:
+    """Normalize a speaker's continuous text, retaining ASR provenance and timing.
+
+    ASR boundaries can fall inside a term ("a" / "100 GPUs"). Keep every
+    boundary whose separating space survives normalization; when the space
+    disappears, combine just the affected fragments and their audio anchors.
+    """
+    result: list[dict[str, Any]] = []
+    cursor = 0
+    while cursor < len(segments):
+        end = cursor + 1
+        while end < len(segments) and segments[end].get("speaker_id") == segments[cursor].get("speaker_id"):
+            end += 1
+        group = segments[cursor:end]
+        texts = [str(segment.get("text") or "").strip() for segment in group]
+        source = " ".join(texts)
+        normalized = normalize(source)
+        equal_spans = [opcode for opcode in SequenceMatcher(None, source, normalized, autojunk=False).get_opcodes()
+                       if opcode[0] == "equal"]
+        boundaries: list[tuple[int, int]] = []
+        offset = 0
+        span_index = 0
+        for index, text in enumerate(texts[:-1]):
+            offset += len(text)
+            while span_index < len(equal_spans) and equal_spans[span_index][2] <= offset:
+                span_index += 1
+            if span_index < len(equal_spans):
+                _, old_start, old_end, new_start, _ = equal_spans[span_index]
+                if old_start <= offset < old_end:
+                    boundaries.append((index + 1, new_start + offset - old_start))
+            offset += 1
+        boundaries.append((len(group), len(normalized)))
+        first = 0
+        text_start = 0
+        for last, text_end in boundaries:
+            items = group[first:last]
+            item = dict(items[0])
+            item["end"] = items[-1]["end"]
+            item["text"] = normalized[text_start:text_end].strip()
+            item["raw_text"] = " ".join(str(s.get("raw_text", s["text"])) for s in items)
+            if len(items) > 1:
+                item.pop("words", None)
+                if all(s.get("words") for s in items):
+                    item["words"] = [word for s in items for word in s["words"]]
+            result.append(item)
+            first, text_start = last, text_end + 1
+        cursor = end
+    return result
 
 
 def _capitalize_sentences(text: str) -> str:
@@ -143,7 +198,8 @@ def split_segments_at_sentences(
 
     Whisper often emits fragments that end mid-sentence.  Splitting here
     gives paragraph building real sentence boundaries to work with, while
-    timestamps are apportioned by character length.
+    audio word timestamps survive the split. Older transcripts without word
+    data keep their approximate segment bounds until subtitle export aligns them.
     """
     result: list[dict[str, Any]] = []
     for segment in segments:
@@ -151,6 +207,13 @@ def split_segments_at_sentences(
         sentences = split_sentences(text)
         if len(sentences) <= 1:
             result.append(dict(segment))
+            continue
+
+        timed_parts = partition_words(sentences, segment.get("words"))
+        if timed_parts and all(words[-1]["end"] > words[0]["start"] for words in timed_parts):
+            for sentence, words in zip(sentences, timed_parts):
+                result.append({**segment, "text": sentence, "words": words,
+                               "start": words[0]["start"], "end": words[-1]["end"]})
             continue
 
         start = float(segment.get("start") or 0)
@@ -169,6 +232,7 @@ def split_segments_at_sentences(
                 chunk_end = start + span * consumed / total_chars
                 chunk_end = min(end, max(cursor, chunk_end))
             chunk = dict(segment)
+            chunk.pop("words", None)
             chunk["start"] = cursor
             chunk["end"] = chunk_end
             chunk["text"] = sentence
@@ -217,8 +281,9 @@ def build_paragraphs(
         nonlocal current
         if not current:
             return
-        raw_text = " ".join(current.pop("_texts")).strip()
-        text = clean_text(raw_text, language, glossary=glossary)
+        source_text = " ".join(current.pop("_texts")).strip()
+        raw_text = " ".join(current.pop("_raw_texts")).strip()
+        text = clean_text(source_text, language, glossary=glossary)
         current.pop("_sentences", None)
         current["segment_indices"] = current.pop("_segment_indices", [])
         if text:
@@ -260,12 +325,14 @@ def build_paragraphs(
                 "start": start,
                 "end": end,
                 "_texts": [text],
+                "_raw_texts": [str(segment.get("raw_text", text))],
                 "_sentences": sentence_count(text),
                 "_segment_indices": [index],
             }
         else:
             current["end"] = end
             current["_texts"].append(text)
+            current["_raw_texts"].append(str(segment.get("raw_text", text)))
             current["_sentences"] += sentence_count(text)
             current["_segment_indices"].append(index)
 

@@ -208,6 +208,7 @@ struct ResegmentPayload: Codable {
 
 enum SubtitleExportStage: String {
     case preparing
+    case aligningAudio = "aligning_audio"
     case removingFillers = "removing_fillers"
     case segmenting
     case translatingSubtitles = "translating_subtitles"
@@ -217,6 +218,7 @@ enum SubtitleExportStage: String {
     var message: String {
         switch self {
         case .preparing: return "正在准备字幕…"
+        case .aligningAudio: return "正在对齐字幕时间…"
         case .removingFillers: return "正在去水词…"
         case .segmenting: return "正在进行 AI 语义分行…"
         case .translatingSubtitles: return "正在翻译字幕…"

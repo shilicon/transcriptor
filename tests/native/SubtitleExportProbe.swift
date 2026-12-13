@@ -71,6 +71,7 @@ struct SubtitleExportProbe {
             .init(mode: "fallback", message: "未配置 AI API Key。"),
             .init(mode: "partial", message: "AI 分行已完成，部分语义复审未完成。"),
             .init(mode: "partial", message: "AI 去水词未完成，受影响批次保留原文。"),
+            .init(mode: "partial", message: "字幕时间对齐未完成，部分字幕仍使用估算时间。"),
             .init(mode: "unrecognized", message: "未知处理结果。"),
             nil,
         ]

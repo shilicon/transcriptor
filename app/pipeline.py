@@ -22,12 +22,17 @@ from .correction import (
 from .diarize import diarize_turns
 from .download import download_audio
 from .exporters import write_exports
-from .formatting import build_paragraphs, build_speakers, split_segments_at_sentences
+from .formatting import (
+    apply_glossary, build_paragraphs, build_speakers,
+    normalize_segment_terms, split_segments_at_sentences,
+)
 from .playback import validated_words
 from .secrets import pop_job_secrets
 from .segmentation import SegmentationError, semantic_paragraph_breaks
 from .subtitles import sync_subtitle_segments
 from .transcribe import extract_audio, probe_duration, transcribe
+from .terminology import normalize_model_names, transcription_prompt
+from .word_timing import audio_identity
 from .utils import (
     JobDataError,
     JobDeletedError,
@@ -146,7 +151,10 @@ def run_pipeline(job_id: str) -> None:
             language=None
             if job["settings"].get("language") in (None, "", "auto")
             else job["settings"].get("language"),
-            initial_prompt=job["settings"].get("initial_prompt") or None,
+            initial_prompt=transcription_prompt(
+                job["settings"].get("initial_prompt") or "",
+                glossary=bool(job["settings"].get("glossary", False)),
+            ),
             progress=lambda stage, pct: _update(job, stage, pct),
         )
         if is_job_deleted(job_id):
@@ -158,13 +166,15 @@ def run_pipeline(job_id: str) -> None:
                 "end": float(segment["end"]),
                 "text": segment["text"],
                 "speaker_id": "",
+                **({"words": copy.deepcopy(segment["words"])} if segment.get("words") else {}),
             }
             for segment in segments
         ]
         subtitle_segments = copy.deepcopy(raw_segments)
         job["raw_segments"] = raw_segments
         job["segments"] = subtitle_segments
-        _commit(job, {"segments_count", "raw_segments", "segments"})
+        job["word_timing_audio"] = audio_identity(wav_path)
+        _commit(job, {"segments_count", "raw_segments", "segments", "word_timing_audio"})
 
         _update(job, "转写完成，准备说话人分离", 58)
         segments, speaker_indices, speaker_count = diarize_turns(
@@ -176,11 +186,19 @@ def run_pipeline(job_id: str) -> None:
         if is_job_deleted(job_id):
             return
 
-        raw_segments = [
-            {"start": float(segment["start"]), "end": float(segment["end"]),
-             "text": segment["text"], "speaker_id": ""}
-            for segment in segments
-        ]
+        raw_segments = []
+        for segment in segments:
+            raw = {"start": float(segment["start"]), "end": float(segment["end"]),
+                   "text": segment["text"], "speaker_id": ""}
+            # Keep validated word anchors on the refined ASR chunks. Sentence
+            # segments inherit them before their text is normalized.
+            words = validated_words(segment)
+            if words:
+                raw["words"] = [
+                    {key: word[key] for key in ("word", "start", "end")}
+                    for word in words
+                ]
+            raw_segments.append(raw)
         subtitle_segments = copy.deepcopy(raw_segments)
         job["segments_count"] = len(segments)
 
@@ -193,19 +211,14 @@ def run_pipeline(job_id: str) -> None:
             speaker_id = f"S{int(speaker) + 1}"
             raw["speaker_id"] = speaker_id
             subtitle["speaker_id"] = speaker_id
-        # Keep acoustic anchors only on the immutable ASR chunks. Subtitle
-        # segments are split, corrected and redistributed independently.
-        for raw, segment in zip(raw_segments, segments):
-            words = validated_words(segment)
-            if words:
-                raw["words"] = [
-                    {key: word[key] for key in ("word", "start", "end")}
-                    for word in words
-                ]
-        # Whisper segments often end mid-sentence.  Split subtitle segments at
-        # sentence boundaries so paragraph building can honor the ~10 sentence
-        # design rule instead of accumulating a whole speaker turn.
+        # Normalize the shared source before semantic segmentation, paragraph
+        # formatting or exports. Keep ASR wording separately for inspection.
+        # Split first so raw provenance stays attached to individual sentences.
         subtitle_segments = split_segments_at_sentences(subtitle_segments)
+        if job["settings"].get("glossary", False):
+            subtitle_segments = normalize_segment_terms(subtitle_segments, apply_glossary)
+        elif job["settings"].get("ai_correction", True):
+            subtitle_segments = normalize_segment_terms(subtitle_segments, normalize_model_names)
         job["raw_segments"] = raw_segments
         job["segments"] = subtitle_segments
         _commit(job, {"speakers", "raw_segments", "segments", "segments_count"})
@@ -253,7 +266,7 @@ def run_pipeline(job_id: str) -> None:
             subtitle_segments,
             paragraph_speaker_indices,
             language=job["settings"].get("language"),
-            glossary=bool(job["settings"].get("glossary", False)),
+            glossary=False,
             break_before=semantic_breaks,
         )
         for index, paragraph in enumerate(paragraphs, start=1):
@@ -270,7 +283,7 @@ def run_pipeline(job_id: str) -> None:
             "paragraphs": len(paragraphs),
             "speakers": speaker_count,
         }
-        _commit(job, {"paragraphs", "stats"})
+        _commit(job, {"paragraphs", "segments", "stats"})
 
         chapters_enabled = bool(job["settings"].get("chapters", True))
         job["correction"] = {

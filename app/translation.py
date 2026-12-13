@@ -8,6 +8,8 @@ from typing import Any
 import httpx
 
 from .config import DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MODEL
+from .terminology import MODEL_TRANSLATION_GUIDANCE
+from .translation_facts import missing_facts
 
 
 class TranslationError(RuntimeError):
@@ -130,6 +132,7 @@ def _request_batch(
         "You are a professional translator working on an interview transcript. "
         f"Translate every segment into {target_language}. "
         "Keep names, product names, technical terms, numbers and meaning accurate. "
+        + MODEL_TRANSLATION_GUIDANCE +
         "Do not merge, split, omit, summarize or add segments. "
         "Return ONLY a JSON object with the shape "
         "{\"translations\":[{\"id\":\"p0001\",\"text\":\"...\"}]} "
@@ -251,6 +254,7 @@ def _review_batch(
         "mistranslation errors. Do not rewrite for style, summarize, merge, "
         "split, omit or add content. Keep names, numbers and technical terms "
         "accurate. If a segment is already correct, return it unchanged. "
+        + MODEL_TRANSLATION_GUIDANCE +
         "Return ONLY a JSON object with the shape "
         "{\"translations\":[{\"id\":\"p0001\",\"text\":\"...\"}]} "
         "and no markdown fences or explanations."
@@ -392,6 +396,13 @@ def translate_paragraphs(
                         translated,
                         batch,
                     )
+                for item in batch:
+                    missing = missing_facts(item["text"], translated[item["id"]])
+                    if missing:
+                        raise TranslationError(
+                            f"第 {item['id']} 段译文的数字或型号与原文不符（缺少 {'、'.join(missing)}），"
+                            "本次译文未保存，请重试。"
+                        )
                 texts.update(translated)
     except TranslationError:
         raise

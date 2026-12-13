@@ -145,6 +145,16 @@ class TranslationLLMTests(unittest.TestCase):
         with self.assertRaisesRegex(translation.TranslationError, "有效 JSON"):
             self._run(handler=handler)
 
+    def test_wrong_model_quantity_cannot_be_saved_after_full_text_review(self):
+        def handler(request):
+            return httpx.Response(200, request=request, json=_response(
+                '{"translations": [{"id": "p0001", "text": "在800块GPU上花了14小时"}]}'
+            ))
+
+        with self.assertRaisesRegex(translation.TranslationError, "A100"):
+            self._run(paragraphs=[{"id": "p0001", "text": "14 hours on eight A100 GPUs"}],
+                      handler=handler, review=True)
+
     def test_translation_is_reviewed_by_ai(self):
         review_calls = []
 

@@ -19,7 +19,7 @@ class PlaybackTests(unittest.TestCase):
             dict(word=" Three!", start=6, end=7),
         ]
 
-    def test_pipeline_retains_anchors_only_on_raw_segments(self):
+    def test_pipeline_retains_word_anchors_for_playback(self):
         with isolated_jobs_dir():
             job = make_job("alignment", "queued")
             save_job(job)
@@ -33,7 +33,8 @@ class PlaybackTests(unittest.TestCase):
             stored = load_job("alignment")
             self.assertEqual(stored["status"], "done")
             self.assertEqual(stored["raw_segments"][0]["words"], self.job["raw_segments"][0]["words"])
-            self.assertTrue(all("words" not in item for item in stored["segments"]))
+            self.assertEqual([w for s in stored["segments"] for w in s["words"]],
+                             self.job["raw_segments"][0]["words"])
             self.assertNotIn("playback", stored)
             detail = main.get_job("alignment")
             self.assertNotIn("raw_segments", detail)

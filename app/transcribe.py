@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 from .audio_activity import audio_activity_end
 from .config import WHISPER_MODELS
+from .word_timing import validated_words
 
 ProgressFn = Callable[[str, float], None]
 
@@ -126,11 +127,9 @@ def transcribe(
         if segment.get("no_speech_prob", 0) > 0.85 and len(text) < 8:
             continue
         item = {"start": start, "end": end, "text": text}
-        # Keep word alignment for acoustic speaker-change refinement. The
-        # diarizer validates it and falls back to the original chunk if absent
-        # or inconsistent; it never invents word times from character counts.
-        if isinstance(segment.get("words"), list):
-            item["words"] = segment["words"]
+        words = validated_words(text, segment.get("words"))
+        if words and words[-1]["end"] <= end + 0.02:
+            item["words"] = words
         segments.append(item)
 
     if not segments:

@@ -4,26 +4,34 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from threading import Event
 from typing import Any, Callable
 
 from . import subtitle_ai
 from .config import DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MODEL
 from .subtitles import _clean_multiline
+from .terminology import MODEL_TRANSLATION_GUIDANCE
+from .translation_facts import missing_facts
 
 SubtitleLine = subtitle_ai.SubtitleLine
 MAX_BATCH_CUES = 24
 MAX_BATCH_CHARS = 1600
 MAX_BATCH_SPLIT_DEPTH = 4
 TRANSLATION_SECONDS = 240.0
-_NUMBERS = re.compile(r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)*(?:%)?(?![A-Za-z0-9])")
 logger = logging.getLogger(__name__)
 
 
 class SubtitleTranslationError(RuntimeError):
     pass
+
+
+@dataclass
+class CueIssue:
+    code: str
+    message: str
+    failed_translation: str = ""
 
 
 def _batches(cues: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -42,32 +50,53 @@ def _batches(cues: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return result
 
 
-def _validate(
+def _validate_items(
     value: Any, batch: list[dict[str, Any]], max_chars: int, *, review: bool,
-) -> dict[int, str]:
+) -> tuple[dict[int, str], dict[int, CueIssue]]:
+    def malformed(message: str):
+        return {}, {cue["id"]: CueIssue("structure", message) for cue in batch}
+
     if not isinstance(value, dict) or not isinstance(value.get("translations"), list):
-        raise SubtitleTranslationError("缺少逐条字幕译文。")
+        return malformed("缺少逐条字幕译文。")
     expected = {cue["id"]: cue for cue in batch}
-    translated: dict[int, str] = {}
+    items: dict[int, list[dict[str, Any]]] = {}
     for item in value["translations"]:
         if not isinstance(item, dict):
-            raise SubtitleTranslationError("字幕译文格式无效。")
-        cue_id, text = item.get("id"), item.get("text")
-        if type(cue_id) is not int or cue_id not in expected or cue_id in translated:
-            raise SubtitleTranslationError("字幕编号缺失、重复或不属于当前批次。")
+            return malformed("字幕译文格式无效。")
+        cue_id = item.get("id")
+        if type(cue_id) is not int or cue_id not in expected:
+            return malformed("字幕编号无效或不属于当前请求。")
+        items.setdefault(cue_id, []).append(item)
+    translated, issues = {}, {}
+    for cue_id, cue in expected.items():
+        matches = items.get(cue_id, [])
+        if len(matches) != 1:
+            issues[cue_id] = CueIssue("structure", "字幕译文缺失或编号重复。")
+            continue
+        item = matches[0]
+        text = item.get("text")
         if not isinstance(text, str) or not any(char.isalnum() for char in text):
-            raise SubtitleTranslationError(f"第 {cue_id} 条字幕译文为空。")
+            issues[cue_id] = CueIssue("empty", "字幕译文为空。", text if isinstance(text, str) else "")
+            continue
         text = re.sub(r"\s+", " ", text).strip()
         if len(text) > max_chars:
-            raise SubtitleTranslationError(f"第 {cue_id} 条译文超过 {max_chars} 字符，请精简表达并保留完整含义。")
-        numbers = Counter(_NUMBERS.findall(expected[cue_id]["original"]))
-        if numbers - Counter(_NUMBERS.findall(text)):
-            raise SubtitleTranslationError(f"第 {cue_id} 条的数字未与原文对应，请保留该条原文中的阿拉伯数字。")
-        if review and item.get("aligned") is not True:
-            raise SubtitleTranslationError(f"第 {cue_id} 条未通过原文与译文的语义对应检查。")
-        translated[cue_id] = text
-    if translated.keys() != expected.keys():
-        raise SubtitleTranslationError("字幕译文缺少条目，不能导出不完整的译文。")
+            issues[cue_id] = CueIssue("length", f"译文超过 {max_chars} 字符，请精简表达并保留完整含义。", text)
+        elif review and item.get("aligned") is not True:
+            issues[cue_id] = CueIssue("alignment", "未通过原文与译文的语义对应检查。", text)
+        elif missing := missing_facts(cue["original"], text):
+            issues[cue_id] = CueIssue(
+                "facts", f"数字或型号未与原文对应（缺少 {'、'.join(missing)}）；保留数量、正负号、百分比及完整型号。", text,
+            )
+        else:
+            translated[cue_id] = text
+    return translated, issues
+
+
+def _validate(value: Any, batch: list[dict[str, Any]], max_chars: int, *, review: bool) -> dict[int, str]:
+    translated, issues = _validate_items(value, batch, max_chars, review=review)
+    if issues:
+        cue_id, issue = next(iter(issues.items()))
+        raise SubtitleTranslationError(f"第 {cue_id} 条：{issue.message}")
     return translated
 
 
@@ -80,7 +109,7 @@ def translate_subtitle_lines(
     on_progress: Callable[[str], None] | None = None,
     report: dict[str, Any] | None = None,
 ) -> list[SubtitleLine]:
-    """Return a complete reviewed track, or raise; never distribute old text."""
+    """Translate final cues, reporting any retained unreviewed draft explicitly."""
     if not lines:
         raise SubtitleTranslationError("没有可翻译的字幕文本。")
     if not api_key.strip():
@@ -100,9 +129,9 @@ def translate_subtitle_lines(
     def process(
         batch: list[dict[str, Any]], draft: dict[int, str] | None,
         depth: int = 0, feedback: str = "",
-    ) -> tuple[dict[int, str], str | None]:
+    ) -> tuple[dict[int, str], dict[int, CueIssue]]:
         if aborted.is_set():
-            return {}, None
+            return {}, {}
         reviewing = draft is not None
         first, last = batch[0]["id"] - 1, batch[-1]["id"]
         reference = []
@@ -112,7 +141,8 @@ def translate_subtitle_lines(
                     or float(paragraph.get("start") or 0) >= lines[last - 1][1]):
                 continue
             text = saved.get(paragraph.get("id"))
-            if isinstance(text, str) and text.strip() and size + len(text) <= 4000:
+            if (isinstance(text, str) and text.strip() and size + len(text) <= 4000
+                    and not missing_facts(str(paragraph.get("text") or ""), text)):
                 reference.append(text)
                 size += len(text)
         body: dict[str, Any] = {
@@ -131,9 +161,10 @@ def translate_subtitle_lines(
             "Never shift a fact, phrase or clause to an earlier or later cue, even to improve fluency. "
             "Never merge, split, omit, reorder or invent ids. Translate short fragments as fragments. "
             "Return one nonempty translation for EVERY supplied cue. Preserve negation, certainty, "
-            "names, technical terms, numbers and units. Keep all digit-form numbers (including %) "
-            "in their original digit form in the same cue, never spell them out or borrow from context. "
-            "Reference translations are optional terminology/context hints only: they may be outdated "
+            "names, technical terms, numbers and units. Keep every number in the same cue and never "
+            "borrow one from context. Prefer Arabic digits, but natural Chinese numerals are acceptable. "
+            + MODEL_TRANSLATION_GUIDANCE
+            + "Reference translations are optional terminology/context hints only: they may be outdated "
             "or contain fillers absent from the final original. Never copy them by length or restore "
             "removed words. Do not translate or output the context itself. "
             f"Each translation must fit {max_chars} characters including spaces. Do not truncate "
@@ -152,62 +183,137 @@ def translate_subtitle_lines(
             system += 'Return ONLY JSON {"translations":[{"id":1,"text":"..."},...]}.'
         if feedback:
             body["previous_error"] = feedback
-        error = "处理时间已达上限。"
+        pending = batch
+        accepted: dict[int, str] = {}
+        issues = {cue["id"]: CueIssue("timeout", "处理时间已达上限。") for cue in pending}
         split_batch = False
+        request_failed = False
         for _ in range(2):
             if aborted.is_set():
-                return {}, None
+                return accepted, issues
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                error = "处理时间已达上限。"
+                issues = {cue["id"]: CueIssue("timeout", "处理时间已达上限。") for cue in pending}
                 break
             try:
                 value = subtitle_ai._request_json(
                     system, body, api_key, base_url, model, min(45.0, remaining),
-                    max_tokens=max(2048, len(batch) * 160),
+                    max_tokens=max(2048, len(pending) * 160),
                 )
-                return _validate(value, batch, max_chars, review=reviewing), None
-            except (subtitle_ai.SubtitleAIError, SubtitleTranslationError) as exc:
-                error = str(exc)
-                body["previous_error"] = error
-                split_batch = isinstance(exc, SubtitleTranslationError) or exc.split_batch
-                if isinstance(exc, subtitle_ai.SubtitleAIError) and not exc.retryable:
-                    split_batch = False
-                    break
-        # Retrying the same large prompt can reproduce the same malformed or
-        # incomplete output. Reduce only the failed work, including in review;
-        # never renumber cues, reset the deadline or accept a partial response.
-        if (split_batch and len(batch) > 1 and depth < MAX_BATCH_SPLIT_DEPTH
-                and time.monotonic() < deadline and not aborted.is_set()):
+                valid, issues = _validate_items(value, pending, max_chars, review=reviewing)
+                accepted.update(valid)
+                if not issues:
+                    return accepted, {}
+            except subtitle_ai.SubtitleAIError as exc:
+                if not exc.retryable:
+                    aborted.set()
+                    return accepted, {cue["id"]: CueIssue("request", str(exc)) for cue in pending}
+                request_failed = True
+                split_batch = split_batch or exc.split_batch
+                issues = {cue["id"]: CueIssue("request", str(exc)) for cue in pending}
+            pending = [cue for cue in pending if cue["id"] in issues]
+            if not pending:
+                return accepted, {}
+            body["previous_error"] = "；".join(f"第 {i} 条：{issue.message}" for i, issue in issues.items())
+            body["cues"] = [dict(cue, translation=draft[cue["id"]]) if reviewing else cue for cue in pending]
+            body["repairs"] = [{"id": i, "failed_translation": issue.failed_translation,
+                                "problem": issue.message} for i, issue in issues.items()]
+            # Failed cues may be scattered. Preserve neighbouring context for
+            # each repair without requesting successful entries again.
+            body["repair_context"] = [{"id": cue["id"],
+                                       "before": cues[max(0, cue["id"] - 4):cue["id"] - 1],
+                                       "after": cues[cue["id"]:cue["id"] + 3]} for cue in pending]
+        if not issues:
+            return accepted, {}
+        if aborted.is_set():
+            return accepted, issues
+        # A repeated malformed or truncated response can mean the prompt is too
+        # large. Reduce only content failures; credentials, rate limits and
+        # network errors must not be multiplied into more requests. Per-cue
+        # validation issues are handled by the repair retry above, except when
+        # the whole translation batch failed structurally.
+        should_split = split_batch or (
+            not reviewing and not request_failed and len(issues) >= len(batch))
+        if (should_split and len(batch) > 1 and depth < MAX_BATCH_SPLIT_DEPTH
+                and time.monotonic() < deadline):
+            detail = "；".join(f"第 {i} 条：{issue.message}" for i, issue in issues.items())
             logger.warning("Splitting subtitle %s batch %d-%d after: %s",
-                           body["task"], first + 1, last, error)
+                           body["task"], first + 1, last, detail)
             midpoint = len(batch) // 2
             translated = {}
             for part in (batch[:midpoint], batch[midpoint:]):
-                result, part_error = process(part, draft, depth + 1, error)
-                if part_error or aborted.is_set():
-                    return {}, part_error
+                result, part_issues = process(part, draft, depth + 1, detail)
+                if part_issues:
+                    return {}, {
+                        cue_id: CueIssue(
+                            issue.code,
+                            f"第 {part[0]['id']}–{part[-1]['id']} 条：{issue.message}",
+                            issue.failed_translation,
+                        )
+                        for cue_id, issue in part_issues.items()
+                    }
+                if aborted.is_set():
+                    return {}, {}
                 translated.update(result)
-            return translated, None
+            return translated, {}
         aborted.set()
-        return {}, f"第 {batch[0]['id']}–{batch[-1]['id']} 条：{error}"
+        return accepted, issues
 
-    draft = None
+    def describe(cue_id: int, issue: CueIssue) -> str:
+        start = max(0, int(lines[cue_id - 1][0]))
+        timestamp = f"{start // 60:02d}:{start % 60:02d}"
+        original = cues[cue_id - 1]["original"]
+        return f"第 {cue_id} 条（{timestamp}，原文：{original}）：{issue.message}"
+
+    draft: dict[int, str] | None = None
+    review_fallbacks: list[int] = []
+    fallback_batches = 0
     for stage in ("translating_subtitles", "reviewing_subtitle_translation"):
         if on_progress:
             on_progress(stage)
         with ThreadPoolExecutor(max_workers=subtitle_ai.MAX_WORKERS) as executor:
             results = list(executor.map(lambda batch: process(batch, draft), batches))
-        errors = [error for _, error in results if error]
-        if errors:
-            label = "字幕翻译" if draft is None else "字幕双语对照复审"
-            raise SubtitleTranslationError(f"{label}未完成。{errors[0]} 请重试导出；本次未生成译文字幕。")
-        draft = {cue_id: text for translated, _ in results for cue_id, text in translated.items()}
+        combined: dict[int, str] = {}
+        for valid, issues in results:
+            combined.update(valid)
+            if issues and stage == "reviewing_subtitle_translation":
+                fallback_batches += 1
+            for cue_id, issue in issues.items():
+                # Never hide failed review. A validated draft is usable only
+                # via the app's explicit partial-export confirmation flow.
+                if (stage == "reviewing_subtitle_translation" and issue.code == "facts"
+                        and report is not None and draft is not None):
+                    combined[cue_id] = draft[cue_id]
+                    review_fallbacks.append(cue_id)
+                else:
+                    label = "字幕翻译" if stage == "translating_subtitles" else "字幕双语对照复审"
+                    raise SubtitleTranslationError(
+                        f"{label}未完成。{describe(cue_id, issue)} 请重试导出；本次未生成译文字幕。"
+                    )
+        draft = combined
 
     if report is not None:
+        status = "partial" if review_fallbacks else "completed"
         report.setdefault("subtitle_translations", []).append({
-            "language": target_language, "status": "completed", "cue_count": len(cues),
-            "total_batches": len(batches), "reviewed_batches": len(batches),
+            "language": target_language,
+            "status": status,
+            "cue_count": len(cues),
+            "total_batches": len(batches),
+            "reviewed_batches": len(batches) - fallback_batches,
+            "review_fallbacks": len(review_fallbacks),
+            "fallback_cue_ids": review_fallbacks,
         })
-        report["message"] = report.get("message", "") + f" {target_language}字幕已逐条翻译并完成原文对照复审。"
+        message = f" {target_language}字幕已逐条翻译"
+        if review_fallbacks:
+            report["mode"] = "partial"
+            locations = "、".join(
+                f"第 {i} 条（{int(lines[i - 1][0]) // 60:02d}:{int(lines[i - 1][0]) % 60:02d}）"
+                for i in review_fallbacks[:3]
+            )
+            message += f"；{len(review_fallbacks)} 条复审未完成，暂用首轮译文：{locations}。请检查后决定是否导出"
+        else:
+            message += "并完成原文对照复审"
+        report["message"] = report.get("message", "") + message + "。"
+
+    assert draft is not None
     return [(start, end, draft[i + 1], speaker) for i, (start, end, _, speaker) in enumerate(lines)]

@@ -99,6 +99,9 @@ struct SubtitleProgressProbe {
                 }
             }
             try await waitUntil { ProgressURLProtocol.locked { ProgressURLProtocol.pending != nil } }
+            ProgressURLProtocol.locked { ProgressURLProtocol.stage = "aligning_audio" }
+            try await waitUntil { stages.contains(.aligningAudio) }
+            precondition(SubtitleExportStage.aligningAudio.message == "正在对齐字幕时间…")
             if scenario != "translation-only" {
                 ProgressURLProtocol.locked { ProgressURLProtocol.stage = "removing_fillers" }
                 try await waitUntil { stages.contains(.removingFillers) }
