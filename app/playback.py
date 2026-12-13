@@ -2,34 +2,12 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
-
-def validated_words(segment: dict[str, Any]) -> list[dict[str, Any]]:
-    words = segment.get("words")
-    if not isinstance(words, list) or not words:
-        return []
-    last = float(segment['start']) - 0.5
-    normalized = []
-    try:
-        for word in words:
-            start, end = float(word['start']), float(word['end'])
-            if (not isinstance(word['word'], str) or not word['word'].strip()
-                    or not math.isfinite(start) or not math.isfinite(end)
-                    or start < last - .05 or end < start
-                    or end > float(segment['end']) + .5):
-                return []
-            last = end
-            normalized.append(dict(word, start=start, end=end))
-        if ''.join(''.join(w['word'] for w in words).split()) != ''.join(segment['text'].split()):
-            return []
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return []
-    return normalized
+from .word_timing import display_word_times, segment_words, text_key
 
 
 # Keep contractions together. Unspaced Chinese text can be sought by character.
@@ -37,10 +15,6 @@ _HAN = r"\u3400-\u9fff\U00020000-\U000323af"
 _LETTERS = rf"[^\W_{_HAN}]+"
 _TOKEN = re.compile(rf"[{_HAN}]|{_LETTERS}(?:['’]{_LETTERS})*")
 Span = tuple[float, float]
-
-
-def _key(text: str) -> str:
-    return text.casefold().replace("’", "'")
 
 
 def _distribute(tokens: list[str], start: float, end: float) -> list[Span]:
@@ -82,34 +56,12 @@ def _fill_empty(tokens: list[str], spans: list[Span], start: float, end: float) 
 
 def _source(segment: dict) -> tuple[list[str], list[Span], bool]:
     start, end = segment["start"], segment["end"]
-    words = validated_words(segment)
     tokens = _TOKEN.findall(segment["text"])
-    if not words:
+    words = segment_words(segment, tolerance=0.5)
+    spans = display_word_times(tokens, words, interpolate=True)
+    if spans is None:
         return tokens, _distribute(tokens, start, end), False
-
-    # Whisper sometimes splits one displayed word into subwords, or packs
-    # multiple Han characters into one token. Match by non-space offsets.
-    times = []
-    for word in words:
-        chars = "".join(word["word"].split())
-        left = min(end, max(start, word["start"]))
-        right = max(left, min(end, word["end"]))
-        content = [i for i, c in enumerate(chars) if c.isalnum()]
-        if not content:
-            times.extend([(left, right)] * len(chars))
-            continue
-        a, b = content[0], content[-1] + 1
-        times.extend([(left, left)] * a)
-        times.extend(_distribute(list(chars[a:b]), left, right))
-        times.extend([(right, right)] * (len(chars) - b))
-    spans = []
-    offset = consumed = 0
-    for match in _TOKEN.finditer(segment["text"]):
-        offset += len("".join(segment["text"][consumed:match.start()].split()))
-        last = offset + len(match[0])
-        left, right = times[offset][0], times[last - 1][1]
-        spans.append((left, right))
-        offset, consumed = last, match.end()
+    spans = [(max(start, min(end, a)), max(start, min(end, b))) for a, b in spans]
     _fill_empty(tokens, spans, start, end)
     return tokens, spans, True
 
@@ -118,13 +70,24 @@ def _align(source: list[str], spans: list[Span], target: list[str],
            start: float, end: float) -> list[Span]:
     if not spans:
         return _distribute(target, start, end)
-    a, b = list(map(_key, source)), list(map(_key, target))
+    a, b = list(map(text_key, source)), list(map(text_key, target))
     if a == b:
         return spans
+    # A spelling change or a merged term (e.g. "a 100" → "A100")
+    # can still have exactly the same spoken character sequence.
+    if "".join(a) == "".join(b):
+        times = display_word_times(target, [
+            dict(word=word, start=left, end=right)
+            for word, (left, right) in zip(source, spans)
+        ], interpolate=True)
+        if times is not None:
+            return times
     result = []
     matcher = SequenceMatcher(None, a, b, autojunk=max(len(a), len(b)) > 600)
     for tag, i, j, u, v in matcher.get_opcodes():
         if tag == "equal":
+            result.extend(spans[i:j])
+        elif tag == "replace" and j - i == v - u:
             result.extend(spans[i:j])
         elif tag == "replace":
             result.extend(_distribute(target[u:v], spans[i][0], spans[j - 1][1]))

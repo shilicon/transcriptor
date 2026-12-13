@@ -20,7 +20,10 @@ def audio_identity(path: Path) -> dict[str, int] | None:
             "ctime_ns": stat.st_ctime_ns, "inode": stat.st_ino}
 
 
-def validated_words(text: str, values: Any) -> list[dict[str, Any]] | None:
+def validated_words(
+    text: str, values: Any, *, start: float = 0.0, end: float = math.inf,
+    tolerance: float = 0.02,
+) -> list[dict[str, Any]] | None:
     """Reject stale, incomplete, nonfinite or backwards word data as a unit.
 
     Whisper can give a short word zero duration. Keep its acoustic anchor;
@@ -31,6 +34,7 @@ def validated_words(text: str, values: Any) -> list[dict[str, Any]] | None:
         return None
     result = []
     previous = 0.0
+    lower, upper = start - tolerance, end + tolerance
     for value in values:
         if not isinstance(value, dict) or not isinstance(value.get("word"), str):
             return None
@@ -42,7 +46,7 @@ def validated_words(text: str, values: Any) -> list[dict[str, Any]] | None:
             return None
         if not text_key(value["word"]):
             continue
-        if start < previous - 0.001:
+        if start < previous - 0.001 or start < lower or end > upper:
             return None
         result.append({"word": value["word"], "start": start, "end": end})
         previous = end
@@ -50,6 +54,35 @@ def validated_words(text: str, values: Any) -> list[dict[str, Any]] | None:
             or text_key(text) != text_key("".join(w["word"] for w in result))):
         return None
     return result
+
+
+def segment_words(segment: dict, *, tolerance: float = 0.02) -> list[dict]:
+    return validated_words(segment["text"], segment.get("words"), start=segment["start"],
+                           end=segment["end"], tolerance=tolerance) or []
+
+
+def word_text_boundaries(text: str, words: list[dict]) -> list[int] | None:
+    """Map validated acoustic boundaries back to the verbatim transcript."""
+    offsets = {}
+    length = 0
+    for index, char in enumerate(text):
+        if char.isalnum():
+            offsets[length] = index
+            length += len(char.casefold())
+    cuts = [0]
+    consumed = 0
+    for word in words[:-1]:
+        consumed += len(text_key(word["word"]))
+        if consumed not in offsets:
+            return None
+        cut = offsets[consumed]
+        # Carry opening quotes/brackets into the next turn, leaving trailing
+        # punctuation on the preceding turn, including in unspaced Chinese.
+        while cut and (text[cut - 1] in "“‘「『（([《" or (
+                text[cut - 1] in {"'", '"'} and cut > 1 and text[cut - 2].isspace())):
+            cut -= 1
+        cuts.append(cut)
+    return [*cuts, len(text)]
 
 
 def partition_words(parts: list[str], values: Any) -> list[list[dict[str, Any]]] | None:
@@ -74,14 +107,24 @@ def partition_words(parts: list[str], values: Any) -> list[list[dict[str, Any]]]
     return result if cursor == len(words) else None
 
 
-def display_word_times(parts: list[str], values: Any) -> list[tuple[float, float]] | None:
+def display_word_times(
+    parts: list[str], values: Any, *, interpolate: bool = False,
+) -> list[tuple[float, float]] | None:
     """Match display tokens, including contractions, to acoustic word spans."""
     words = validated_words(" ".join(parts), values)
     if words is None:
         return None
     spans = []
     for word in words:
-        spans.extend([(word["start"], word["end"])] * len(text_key(word["word"])))
+        size = len(text_key(word["word"]))
+        start, end = word["start"], word["end"]
+        if interpolate:
+            # Playback may seek inside a multi-character token. Keep the
+            # original endpoints exact and never persist these subdivisions.
+            edges = [start + (end - start) * i / size for i in range(size)] + [end]
+            spans.extend(zip(edges, edges[1:]))
+        else:
+            spans.extend([(start, end)] * size)
     result = []
     offset = 0
     for part in parts:

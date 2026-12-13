@@ -8,7 +8,7 @@ import re
 import tempfile
 
 from .config import DEFAULT_WHISPER_MODEL
-from .playback import validated_words
+from .word_timing import segment_words as validated_words
 from .transcribe import model_path
 from .utils import job_dir, load_job
 

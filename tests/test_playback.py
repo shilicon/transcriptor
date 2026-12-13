@@ -78,6 +78,26 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(row[2]["start"], 1.2)
         self.assertEqual(row[2]["end"], 1.6)
 
+    def test_punctuation_only_token_does_not_shift_next_onset(self):
+        from app.word_timing import validated_words
+
+        job = make_job("punctuation", text="Hello, WORLD!")
+        segment = job["raw_segments"][0]
+        segment["words"] = validated_words(segment["text"], [
+            dict(word="hello", start=0, end=.2),
+            dict(word=",", start=.2, end=.2),
+            dict(word=" world", start=.5, end=.9),
+        ])
+        info = playback_map(job)
+        self.assertFalse(info["estimated"])
+        self.assertEqual(info["rows"][0][1], dict(offset=7, length=5, start=.5, end=.9))
+
+    def test_merged_term_keeps_full_span_and_next_onset(self):
+        self.job["paragraphs"][0]["text"] = "OneTwo! Three!"
+        row = playback_map(self.job)["rows"][0]
+        self.assertEqual((row[0]["start"], row[0]["end"]), (.15, 1.4))
+        self.assertEqual(row[1]["start"], 6)
+
     def test_legacy_and_invalid_words_use_short_segment_bounds(self):
         self.job["raw_segments"] = [
             dict(text="One two.", start=0, end=2, words=[{"start": "bad"}]),

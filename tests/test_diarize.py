@@ -156,6 +156,22 @@ class WordBoundaryTests(unittest.TestCase):
         self.assertEqual(turns[2]['start'], 5)
         self.assertEqual(middle['text'], "One two three four five six.")
 
+    def test_split_preserves_punctuation_missing_from_words(self):
+        rate = 16000
+        audio = np.concatenate([np.zeros(rate * 5), np.ones(rate * 5)])
+        middle = dict(start=2, end=8, text="ONE, two three! “Four five six?”", words=[
+            dict(start=i+2, end=i+3, word=w)
+            for i, w in enumerate("one two three four five six".split())
+        ])
+        segments = [dict(start=0, end=2, text="Beginning."), middle,
+                    dict(start=8, end=10, text="Ending.")]
+        encoder = Mock()
+        encoder.embed_utterance.side_effect = lambda clip: np.array([1 - clip.mean(), clip.mean()])
+        with patch("resemblyzer.preprocess_wav", side_effect=lambda clip, **kw: clip):
+            turns, labels = _refine_turns(segments, [0, 0, 1], audio, rate, np.eye(2), encoder, set())
+        self.assertEqual(labels, [0, 0, 1, 1])
+        self.assertEqual([turn["text"] for turn in turns[1:3]], ["ONE, two three!", "“Four five six?”"])
+
     def test_no_split_without_valid_word_alignment(self):
         encoder = Mock()
         for words in [None, [], [dict(word="Invented", start=0, end=1)],

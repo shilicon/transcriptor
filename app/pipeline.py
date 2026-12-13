@@ -26,13 +26,12 @@ from .formatting import (
     apply_glossary, build_paragraphs, build_speakers,
     normalize_segment_terms, split_segments_at_sentences,
 )
-from .playback import validated_words
 from .secrets import pop_job_secrets
 from .segmentation import SegmentationError, semantic_paragraph_breaks
 from .subtitles import sync_subtitle_segments
 from .transcribe import extract_audio, probe_duration, transcribe
 from .terminology import normalize_model_names, transcription_prompt
-from .word_timing import audio_identity
+from .word_timing import audio_identity, segment_words
 from .utils import (
     JobDataError,
     JobDeletedError,
@@ -192,12 +191,9 @@ def run_pipeline(job_id: str) -> None:
                    "text": segment["text"], "speaker_id": ""}
             # Keep validated word anchors on the refined ASR chunks. Sentence
             # segments inherit them before their text is normalized.
-            words = validated_words(segment)
+            words = segment_words(segment)
             if words:
-                raw["words"] = [
-                    {key: word[key] for key in ("word", "start", "end")}
-                    for word in words
-                ]
+                raw["words"] = words
             raw_segments.append(raw)
         subtitle_segments = copy.deepcopy(raw_segments)
         job["segments_count"] = len(segments)

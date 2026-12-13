@@ -173,8 +173,8 @@ def subtitle_source_segments(job: dict[str, Any]) -> list[dict[str, Any]]:
             if times is None or not text:
                 continue
             segment = {**item, "start": times[0], "end": times[1], "text": text}
-            words = validated_words(text, item.get("words"))
-            if words and words[-1]["end"] <= times[1] + 0.02:
+            words = validated_words(text, item.get("words"), start=times[0], end=times[1])
+            if words:
                 segment.update(words=words, start=words[0]["start"], end=words[-1]["end"])
             else:
                 segment.pop("words", None)

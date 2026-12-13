@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .playback import validated_words as _validated_words
+from .word_timing import segment_words as _validated_words, word_text_boundaries
 
 ProgressFn = Callable[[str, float], None]
 
@@ -223,6 +223,11 @@ def _refine_turns(segments, labels, audio, sample_rate, profiles, encoder, uncer
             refined.append(segment)
             result.append(word_labels[0])
             continue
+        cuts = word_text_boundaries(segment["text"], words)
+        if cuts is None:
+            refined.append(segment)
+            result.append(default)
+            continue
         pieces = []
         for first, last in zip(starts, starts[1:]):
             group = words[first:last]
@@ -232,7 +237,7 @@ def _refine_turns(segments, labels, audio, sample_rate, profiles, encoder, uncer
                 pieces = []
                 break
             pieces.append((dict(segment, start=start, end=end,
-                                text=''.join(w['word'] for w in group).strip(), words=group), word_labels[first]))
+                                text=segment["text"][cuts[first]:cuts[last]].strip(), words=group), word_labels[first]))
         if not pieces:
             refined.append(segment)
             result.append(default)

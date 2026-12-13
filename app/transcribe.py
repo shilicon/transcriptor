@@ -127,8 +127,8 @@ def transcribe(
         if segment.get("no_speech_prob", 0) > 0.85 and len(text) < 8:
             continue
         item = {"start": start, "end": end, "text": text}
-        words = validated_words(text, segment.get("words"))
-        if words and words[-1]["end"] <= end + 0.02:
+        words = validated_words(text, segment.get("words"), start=start, end=end)
+        if words:
             item["words"] = words
         segments.append(item)
 
