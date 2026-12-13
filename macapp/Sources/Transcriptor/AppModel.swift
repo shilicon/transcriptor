@@ -211,6 +211,19 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func alignPlayback(for id: String) async {
+        let generation = jobFetchGeneration
+        // A failed alignment leaves the immediately usable playback map intact.
+        // Never adopt an older copy of the transcript or overwrite a draft.
+        guard selectedJobId == id, job?.id == id,
+              let updated = try? await api.alignPlayback(id),
+              !Task.isCancelled, generation == jobFetchGeneration,
+              selectedJobId == id, job?.id == id, updated.id == id,
+              job?.paragraphs == updated.paragraphs,
+              let playback = updated.playback else { return }
+        job?.playback = playback
+    }
+
     private func startPolling(_ id: String) {
         pollTask?.cancel()
         pollTask = Task { [weak self] in

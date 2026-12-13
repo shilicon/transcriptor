@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from .audio_activity import audio_activity_end
 from .config import BASE_DIR, WHISPER_MODELS
 from .subtitles import export_subtitle_segments
 from .transcribe import model_path
@@ -129,7 +130,7 @@ def _run_worker(request: dict, deadline: float, job_id: str) -> Iterator[dict]:
             process.stdout.close()
 
 
-def _apply_batch(segments: list[dict], batch: dict, value: Any) -> bool:
+def _apply_batch(segments: list[dict], batch: dict, value: Any, cutoff: float | None) -> bool:
     if not isinstance(value, list) or len(value) != len(batch["indices"]):
         return False
     checked = []
@@ -142,7 +143,8 @@ def _apply_batch(segments: list[dict], batch: dict, value: Any) -> bool:
             continue
         valid = validated_words(segments[index]["text"], words)
         if (not valid or valid[0]["start"] < previous - 0.001
-                or valid[-1]["end"] > window_end + 0.02):
+                or valid[-1]["end"] > window_end + 0.02
+                or (cutoff is not None and valid[-1]["end"] > cutoff)):
             return False
         checked.append(valid)
         previous = valid[-1]["end"]
@@ -173,6 +175,7 @@ def _raw_sources(job: dict, audio: Path, identity: dict | None) -> list[dict]:
     native = identity is not None and job.get("word_timing_audio") == identity
     legacy = (_legacy_rows(audio, identity, len(raw))
               if identity and not job.get("word_timing_audio") else [])
+    cutoff = audio_activity_end(audio)
     result = []
     for index, item in enumerate(raw):
         segment = dict(item)
@@ -192,7 +195,8 @@ def _raw_sources(job: dict, audio: Path, identity: dict | None) -> list[dict]:
                 words = validated_words(item["text"], words)
         else:
             words = None
-        if words:
+        # Raw anchors must not restore a tail removed by export_subtitle_segments.
+        if words and (cutoff is None or words[-1]["end"] <= cutoff):
             segment["words"] = words
         result.append(segment)
     return result
@@ -228,6 +232,7 @@ def _resolve_batches(job: dict, segments: list[dict], identity: dict, audio: Pat
     model = str(WHISPER_MODELS[model_key])
     language = settings.get("language") or "auto"
     cache = _read_cache(audio.parent)
+    cutoff = audio_activity_end(audio)
     used_cache = {}
     pending = []
     for batch in _batches(segments):
@@ -239,14 +244,15 @@ def _resolve_batches(job: dict, segments: list[dict], identity: dict, audio: Pat
         cached = cache.get(key)
         if cached is None:
             cached = cache.get(_key(batch, identity, model, language, legacy=True))
-        if _apply_batch(segments, batch, cached):
+        if _apply_batch(segments, batch, cached, cutoff):
             used_cache[key] = cached
         else:
             pending.append(batch)
     if not pending or deadline is None:
         return ""
     model_path(model_key)
-    request = {"audio": str(audio), "model": model, "language": language, "batches": pending}
+    request = {"audio": str(audio), "model": model, "language": language,
+               "cutoff": cutoff, "batches": pending}
     seen = set()
     failure = ""
     for result in _run_worker(request, deadline, job["id"]):
@@ -255,7 +261,7 @@ def _resolve_batches(job: dict, segments: list[dict], identity: dict, audio: Pat
             raise AlignmentError("时间对齐批次不完整。")
         seen.add(index)
         batch = pending[index]
-        if result.get("error") or not _apply_batch(segments, batch, result.get("words")):
+        if result.get("error") or not _apply_batch(segments, batch, result.get("words"), cutoff):
             failure = "部分语音未能可靠地匹配原文。"
             continue
         used_cache[batch["key"]] = result["words"]

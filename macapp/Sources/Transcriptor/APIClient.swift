@@ -93,6 +93,10 @@ struct APIClient {
         try await get("jobs/\(id)")
     }
 
+    func alignPlayback(_ id: String) async throws -> Job {
+        try await send("jobs/\(id)/playback/align", method: "POST", body: [String: String](), timeout: 240)
+    }
+
     func deleteJob(_ id: String) async throws {
         let (data, response) = try await URLSession.shared.data(for: request(path: "jobs/\(id)", method: "DELETE"))
         try check(response, data)

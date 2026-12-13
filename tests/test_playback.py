@@ -206,3 +206,93 @@ class PlaybackTests(unittest.TestCase):
             info = main.get_job("playback")["playback"]
             self.assertTrue(info["estimated"])
             lock.acquire.assert_not_called()
+
+    def test_background_alignment_is_authenticated_and_does_not_touch_job(self):
+        from fastapi.testclient import TestClient
+        from app import security, subtitle_alignment
+        from tests.test_word_timing import fake_worker
+
+        with (
+            isolated_jobs_dir(),
+            patch.object(subtitle_alignment, "model_path"),
+            patch.object(subtitle_alignment, "_run_worker", side_effect=fake_worker) as worker,
+            TestClient(main.app, base_url="http://127.0.0.1:8765") as client,
+        ):
+            job = make_job("background", text="Hello world!")
+            save_job(job)
+            folder = job_dir("background")
+            (folder / "audio.wav").write_bytes(b"audio")
+            url = "/api/jobs/background/playback/align"
+            self.assertEqual(client.post(url).status_code, 401)
+            worker.assert_not_called()
+            headers = {security.SESSION_HEADER: security.TOKEN}
+            result = client.post(url, headers=headers)
+            self.assertEqual(result.status_code, 200)
+            self.assertFalse(result.json()["playback"]["needs_alignment"])
+            self.assertEqual(result.json()["playback"]["rows"][0][0]["start"], 0.4)
+            self.assertEqual(worker.call_count, 1)
+            self.assertEqual(job, load_job("background"))
+
+    def test_background_result_rejected_after_edit(self):
+        from fastapi import HTTPException
+        from app import subtitle_alignment
+        from tests.test_word_timing import fake_worker
+
+        def edit(request, deadline, job_id):
+            job = load_job(job_id)
+            job["paragraphs"][0]["text"] = "New text."
+            save_job(job)
+            yield from fake_worker(request, deadline, job_id)
+
+        with (
+            isolated_jobs_dir(),
+            patch.object(subtitle_alignment, "model_path"),
+            patch.object(subtitle_alignment, "_run_worker", side_effect=edit),
+        ):
+            save_job(make_job("concurrent"))
+            (job_dir("concurrent") / "audio.wav").write_bytes(b"audio")
+            with self.assertRaises(HTTPException) as error:
+                main.align_job_playback("concurrent")
+            self.assertEqual(error.exception.status_code, 409)
+            self.assertEqual(load_job("concurrent")["paragraphs"][0]["text"], "New text.")
+
+    def test_automatic_exports_use_cached_times_without_loading_model(self):
+        from app import exporters, subtitle_alignment
+        with isolated_jobs_dir(), patch.object(subtitle_alignment, "_run_worker") as worker:
+            words = self.job["raw_segments"][0].pop("words")
+            save_job(self.job)
+            folder = job_dir("playback")
+            (folder / "audio.wav").write_bytes(b"fixture")
+            (folder / "playback.json").write_text(json.dumps([words]))
+            files = exporters.write_exports(self.job, folder)
+            self.assertIn("00:00:00,150 --> 00:00:07,000", (folder / files["srt"]).read_text())
+            self.assertIn("00:00:00.150 --> 00:00:07.000", (folder / files["vtt"]).read_text())
+            worker.assert_not_called()
+
+    def test_legacy_times_cannot_restore_silent_tail(self):
+        from app.subtitle_alignment import resolve_timing
+        from tests.test_audio_activity import write_audio
+
+        with isolated_jobs_dir():
+            words = self.job["raw_segments"][0].pop("words")
+            save_job(self.job)
+            folder = job_dir("playback")
+            write_audio(folder / "audio.wav", [1000] * 4 + [0] * 6)
+            (folder / "playback.json").write_text(json.dumps([words]))
+            snapshot, report = resolve_timing(self.job)
+            self.assertFalse(report["complete"])
+            self.assertAlmostEqual(snapshot["segments"][0]["end"], 4.15, places=2)
+            self.assertNotIn("words", snapshot["raw_segments"][0])
+
+    def test_punctuation_only_edit_preserves_sentence_anchors(self):
+        from app.subtitles import sync_subtitle_segments
+        words = self.job["raw_segments"][0]["words"]
+        self.job["segments"] = [
+            dict(start=0, end=1.4, text="One two.", words=words[:2]),
+            dict(start=6, end=7, text="Three!", words=words[2:]),
+        ]
+        self.job["paragraphs"][0].update(text="ONE TWO?! “Three!”", segment_indices=[0, 1])
+        sync_subtitle_segments(self.job)
+        first, last = self.job["segments"]
+        self.assertEqual((first["text"], last["text"]), ("ONE TWO?!", "“Three!”"))
+        self.assertEqual(first["words"] + last["words"], words)

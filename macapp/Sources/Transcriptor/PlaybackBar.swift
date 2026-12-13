@@ -3,6 +3,7 @@ import SwiftUI
 struct PlaybackBar: View {
     @Bindable var player: TranscriptPlayer
     let estimated: Bool
+    let aligning: Bool
     let canFollow: Bool
     @State private var showVolume = false
     @State private var resumeAfterDrag: Bool?
@@ -104,11 +105,11 @@ struct PlaybackBar: View {
             .fixedSize()
 
             Spacer(minLength: 4)
-            if estimated {
-                    Text("时间为估算值")
+            if aligning || estimated {
+                Text(aligning ? "正在对齐…" : "部分时间为估算值")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .help("部分或全部片段缺少逐词时间，按识别片段估算位置。")
+                    .help(aligning ? "正在本机补齐逐词时间，可继续播放。" : "部分文字缺少匹配的逐词时间，暂按附近片段估算。")
             }
             if canFollow {
                 Toggle(isOn: $player.follow) {

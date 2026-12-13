@@ -55,7 +55,7 @@ def _fill_empty(tokens: list[str], spans: list[Span], start: float, end: float) 
 def _source(segment: dict) -> tuple[list[str], list[Span], bool]:
     start, end = segment["start"], segment["end"]
     tokens = _TOKEN.findall(segment["text"])
-    words = segment_words(segment, tolerance=0.5)
+    words = segment_words(segment)
     spans = display_word_times(tokens, words, interpolate=True)
     if spans is None:
         return tokens, _distribute(tokens, start, end), False

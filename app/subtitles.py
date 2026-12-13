@@ -5,7 +5,7 @@ from typing import Any, Iterator
 
 from .audio_activity import audio_activity_end
 from .utils import job_dir
-from .word_timing import partition_words, validated_words
+from .word_timing import partition_words, text_boundaries, validated_words
 
 MAX_SUBTITLE_CHARS = 42
 BREAK_CHARS = "，。！？；、,.!?;:： "
@@ -381,8 +381,13 @@ def sync_subtitle_segments(
         elif len(group) == 1:
             group[0]["text"] = text
         else:
-            weights = [max(1, len(_clean(segment.get("text")))) for segment in group]
-            for segment, chunk in zip(group, _split_by_weights(text, weights)):
+            previous = [_clean(segment.get("text")) for segment in group]
+            cuts = text_boundaries(text, previous)
+            if cuts:
+                chunks = [text[left:right].strip() for left, right in zip(cuts, cuts[1:])]
+            else:
+                chunks = _split_by_weights(text, [max(1, len(part)) for part in previous])
+            for segment, chunk in zip(group, chunks):
                 segment["text"] = chunk
 
         for segment in group:

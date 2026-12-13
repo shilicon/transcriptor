@@ -5,7 +5,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .subtitles import render_srt, render_vtt
+from .subtitle_alignment import resolve_timing
+from .subtitles import lines_from_segments, render_srt, render_vtt
 from .translation import translation_languages, translation_texts
 from .utils import format_duration, format_ts
 
@@ -294,6 +295,11 @@ def write_exports(
 
     _atomic_write_text(md_path, render_markdown(job))
     _atomic_write_docx(job, docx_path)
+    if subtitle_lines is None and job.get("id"):
+        # Automatic refreshes may reuse acoustic data, but must not queue
+        # inference or wait for a model while holding the job lock.
+        snapshot, _ = resolve_timing(job)
+        subtitle_lines = lines_from_segments(snapshot["segments"])
     _atomic_write_text(srt_path, render_srt(job, lines=subtitle_lines))
     _atomic_write_text(vtt_path, render_vtt(job, lines=subtitle_lines))
 

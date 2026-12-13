@@ -113,6 +113,7 @@ struct PlaybackMap: Codable, Equatable {
 
     let rows: [[Word]]
     let estimated: Bool
+    var needsAlignment: Bool?
 }
 
 struct Job: Codable, Identifiable {

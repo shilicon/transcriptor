@@ -257,7 +257,7 @@ class URLJobRequest(BaseModel):
     deepseek_api_key: str = ""
 
 
-def _public_job(job: dict[str, Any]) -> dict[str, Any]:
+def _public_job(job: dict[str, Any], *, playback_deadline: float | None = None) -> dict[str, Any]:
     keys = [
         "id", "title", "created_at", "started_at", "finished_at",
         "status", "stage", "progress", "error", "audio", "settings",
@@ -267,7 +267,7 @@ def _public_job(job: dict[str, Any]) -> dict[str, Any]:
     ]
     result = {key: job.get(key) for key in keys}
     if job.get("status") == "done":
-        result["playback"] = job_playback(job)
+        result["playback"] = job_playback(job, deadline=playback_deadline)
     return result
 
 
@@ -640,6 +640,17 @@ def list_jobs() -> list[dict[str, Any]]:
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str) -> dict[str, Any]:
     return _public_job(_require_job(job_id))
+
+
+@app.post("/api/jobs/{job_id}/playback/align")
+def align_job_playback(job_id: str) -> dict[str, Any]:
+    """Run in FastAPI's thread pool, separately from the instant detail read."""
+    job = _require_job(job_id)
+    _require_done(job)
+    result = _public_job(job, playback_deadline=time.monotonic() + 210)
+    if _require_job(job_id)["paragraphs"] != job["paragraphs"]:
+        raise HTTPException(status_code=409, detail="逐字稿已更新，请使用最新的播放时间。")
+    return result
 
 
 @app.delete("/api/jobs/{job_id}")

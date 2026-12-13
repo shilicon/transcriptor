@@ -43,6 +43,7 @@ struct JobDetailView: View {
 
     @State private var selectedTab: DetailTab = .transcript
     @State private var player = TranscriptPlayer()
+    @State private var alignmentRequest: UUID?
     @State private var speakerNames: [String: String] = [:]
     @State private var showDeleteConfirm = false
     @State private var showUndoConfirm = false
@@ -122,6 +123,11 @@ struct JobDetailView: View {
         selectedTab == .transcript && !model.editingTranscript
     }
 
+    private var alignmentSource: [Paragraph]? {
+        guard player.duration > 0, current.playback?.needsAlignment == true else { return nil }
+        return current.paragraphs
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             page
@@ -135,6 +141,7 @@ struct JobDetailView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if current.isDone && selectedTab == .transcript {
                 PlaybackBar(player: player, estimated: current.playback?.estimated == true,
+                            aligning: alignmentRequest != nil,
                             canFollow: canFollow)
             }
         }
@@ -147,6 +154,13 @@ struct JobDetailView: View {
             }
         }
         .onChange(of: current.playback) { _, map in player.setMap(map) }
+        .task(id: alignmentSource) {
+            guard alignmentSource != nil else { return }
+            let request = UUID()
+            alignmentRequest = request
+            await model.alignPlayback(for: current.id)
+            if alignmentRequest == request { alignmentRequest = nil }
+        }
         .onChange(of: selectedTab) { _, _ in player.pause() }
         .onDisappear { player.close() }
         .onAppear {

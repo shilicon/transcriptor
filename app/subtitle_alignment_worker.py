@@ -30,6 +30,8 @@ def run(request: dict) -> None:
         if stream.samplerate != 16000 or stream.channels != 1:
             raise RuntimeError("Expected mono 16 kHz audio")
         duration = len(stream) / 16000
+        if request.get("cutoff") is not None:
+            duration = min(duration, request["cutoff"])
 
         def align(items: list[dict], padding: float = 0.5) -> list[list[dict]]:
             nonlocal language, tokenizer

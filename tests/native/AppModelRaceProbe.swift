@@ -116,6 +116,16 @@ struct NativeRaceProbe {
             await model.undoCorrection()
         }, pendingSuffix: "/correction/undo", pendingResponse: MockURLProtocol.jobJSON("A"))
 
+        let aligned = MockURLProtocol.jobJSON("A").replacingOccurrences(
+            of: #""status":"done""#,
+            with: #""status":"done","playback":{"estimated":false,"needs_alignment":false,"rows":[[{"offset":0,"length":1,"start":0.5,"end":1}]]}"#
+        )
+        try await switchScenario(model: model, action: {
+            await model.alignPlayback(for: "A")
+        }, pendingSuffix: "/playback/align", pendingResponse: aligned)
+        precondition(model.job?.playback == nil)
+        try await playbackDuringEdit(model: model, response: aligned)
+
         model.selectJob("A")
         try await waitUntil { model.job?.id == "A" }
         MockURLProtocol.locked {
@@ -158,6 +168,37 @@ struct NativeRaceProbe {
         print("native probes: PASS")
         print("upload body bytes in URLProtocol: \(upload.bodyBytes.map(String.init) ?? "nil")")
         print("upload header key present: \(upload.headerKey == "dummy-key")")
+    }
+
+    @MainActor
+    static func playbackDuringEdit(model: AppModel, response: String) async throws {
+        model.selectJob("A")
+        try await waitUntil { model.job?.id == "A" }
+        for changed in [false, true] {
+            MockURLProtocol.locked {
+                MockURLProtocol.pendingMatcher = { $0 == "/api/jobs/A/playback/align" }
+            }
+            let task = Task { await model.alignPlayback(for: "A") }
+            guard let pending = await MockURLProtocol.waitForPending() else {
+                fatalError("alignment request did not start")
+            }
+            model.beginEditing()
+            model.draftParagraphs[0].text = "unsaved"
+            if changed {
+                model.job?.paragraphs[0].text = "updated"
+                model.job?.playback = nil
+            }
+            pending.complete(response)
+            await task.value
+            precondition(model.editingTranscript && model.draftParagraphs.first?.text == "unsaved")
+            if changed {
+                precondition(model.job?.playback == nil)
+            } else {
+                precondition(model.job?.playback?.rows.first?.first?.start == 0.5)
+                precondition(model.job?.playback?.needsAlignment == false)
+            }
+            model.cancelEditing()
+        }
     }
 
     @MainActor

@@ -61,8 +61,11 @@ def segment_words(segment: dict, *, tolerance: float = 0.02) -> list[dict]:
                            end=segment["end"], tolerance=tolerance) or []
 
 
-def word_text_boundaries(text: str, words: list[dict]) -> list[int] | None:
-    """Map validated acoustic boundaries back to the verbatim transcript."""
+def text_boundaries(text: str, parts: list[str]) -> list[int] | None:
+    """Locate existing word or sentence boundaries in the verbatim text."""
+    keys = [text_key(part) for part in parts]
+    if not keys or not all(keys) or "".join(keys) != text_key(text):
+        return None
     offsets = {}
     length = 0
     for index, char in enumerate(text):
@@ -71,8 +74,8 @@ def word_text_boundaries(text: str, words: list[dict]) -> list[int] | None:
             length += len(char.casefold())
     cuts = [0]
     consumed = 0
-    for word in words[:-1]:
-        consumed += len(text_key(word["word"]))
+    for key in keys[:-1]:
+        consumed += len(key)
         if consumed not in offsets:
             return None
         cut = offsets[consumed]
