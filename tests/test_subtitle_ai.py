@@ -66,6 +66,37 @@ def cue_plan(breaks, job=None):
                      for start, end in subtitle_ai._groups(breaks, len(words))]}
 
 
+class SubtitleRequestTests(unittest.TestCase):
+    def test_http_errors_distinguish_retryable_service_failures_from_configuration(self):
+        real_client = httpx.Client
+        for status in (400, 401, 402, 403, 404, 422, 429, 500, 503):
+            with self.subTest(status=status):
+                transport = httpx.MockTransport(lambda request: httpx.Response(status, json={}))
+                with patch.object(subtitle_ai.httpx, "Client", side_effect=lambda *a, **kw:
+                                  real_client(*a, transport=transport, **kw)):
+                    with self.assertRaises(subtitle_ai.SubtitleAIError) as caught:
+                        subtitle_ai._request_json("JSON", {}, "synthetic", "https://example.test", "test", 10,
+                                                  max_tokens=100)
+                self.assertEqual(caught.exception.retryable, status == 429 or status >= 500)
+                self.assertFalse(caught.exception.split_batch)
+                self.assertIn(str(status), str(caught.exception))
+
+    def test_invalid_truncated_and_empty_content_can_be_retried_with_smaller_batches(self):
+        real_client = httpx.Client
+        truncated = _success('{"translations":[]}')
+        truncated["choices"][0]["finish_reason"] = "length"
+        for response in (_success('{"translations":['), _success(""), truncated):
+            with self.subTest(response=response):
+                transport = httpx.MockTransport(lambda request: httpx.Response(200, json=response))
+                with patch.object(subtitle_ai.httpx, "Client", side_effect=lambda *a, **kw:
+                                  real_client(*a, transport=transport, **kw)):
+                    with self.assertRaises(subtitle_ai.SubtitleAIError) as caught:
+                        subtitle_ai._request_json("JSON", {}, "synthetic", "https://example.test", "test", 10,
+                                                  max_tokens=100)
+                self.assertTrue(caught.exception.retryable)
+                self.assertTrue(caught.exception.split_batch)
+
+
 class SmartSubtitleTests(unittest.TestCase):
     def _run(self, job=None, responses=None, api_key="sk-synthetic", **kwargs):
         calls = []

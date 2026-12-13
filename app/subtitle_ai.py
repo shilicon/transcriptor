@@ -15,7 +15,12 @@ from .subtitles import export_subtitle_lines
 
 
 class SubtitleAIError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, retryable: bool = True, split_batch: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+        # Only content failures can benefit from a smaller translation batch.
+        # Splitting cannot fix credentials, rate limits or a network outage.
+        self.split_batch = split_batch
 
 
 SubtitleLine = tuple[float, float, str, str]
@@ -410,7 +415,7 @@ def _extract_json(text: str) -> Any:
     try:
         return json.loads(text)
     except (ValueError, TypeError) as exc:
-        raise SubtitleAIError("AI 字幕处理返回的不是有效 JSON。") from exc
+        raise SubtitleAIError("AI 字幕处理返回的不是有效 JSON。", split_batch=True) from exc
 
 
 def _request_breaks(
@@ -583,14 +588,17 @@ def _request_json(
                     payload.pop(optional, None)
                     response = post()
             if response.status_code >= 400:
-                raise SubtitleAIError(f"AI 字幕处理请求失败（HTTP {response.status_code}）。")
+                raise SubtitleAIError(
+                    f"AI 字幕处理请求失败（HTTP {response.status_code}）。",
+                    retryable=response.status_code in {408, 409, 425, 429} or response.status_code >= 500,
+                )
             data = response.json()
         choice = data["choices"][0]
         if choice.get("finish_reason") == "length":
-            raise SubtitleAIError("AI 字幕处理输出被截断。")
+            raise SubtitleAIError("AI 字幕处理输出被截断。", split_batch=True)
         content = choice["message"].get("content")
         if not isinstance(content, str) or not content.strip():
-            raise SubtitleAIError("AI 没有返回字幕处理结果。")
+            raise SubtitleAIError("AI 没有返回字幕处理结果。", split_batch=True)
         return _extract_json(content)
     except SubtitleAIError:
         raise

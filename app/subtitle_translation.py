@@ -1,10 +1,12 @@
 """Translate final subtitle cues without changing their identity or timing."""
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from typing import Any, Callable
 
 from . import subtitle_ai
@@ -14,8 +16,10 @@ from .subtitles import _clean_multiline
 SubtitleLine = subtitle_ai.SubtitleLine
 MAX_BATCH_CUES = 24
 MAX_BATCH_CHARS = 1600
+MAX_BATCH_SPLIT_DEPTH = 4
 TRANSLATION_SECONDS = 240.0
 _NUMBERS = re.compile(r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)*(?:%)?(?![A-Za-z0-9])")
+logger = logging.getLogger(__name__)
 
 
 class SubtitleTranslationError(RuntimeError):
@@ -91,8 +95,14 @@ def translate_subtitle_lines(
     batches = _batches(cues)
     reference_job = reference_job or {}
     saved = ((reference_job.get("translations") or {}).get(target_language) or {}).get("texts") or {}
+    aborted = Event()
 
-    def process(batch: list[dict[str, Any]], draft: dict[int, str] | None):
+    def process(
+        batch: list[dict[str, Any]], draft: dict[int, str] | None,
+        depth: int = 0, feedback: str = "",
+    ) -> tuple[dict[int, str], str | None]:
+        if aborted.is_set():
+            return {}, None
         reviewing = draft is not None
         first, last = batch[0]["id"] - 1, batch[-1]["id"]
         reference = []
@@ -140,10 +150,16 @@ def translate_subtitle_lines(
             )
         else:
             system += 'Return ONLY JSON {"translations":[{"id":1,"text":"..."},...]}.'
+        if feedback:
+            body["previous_error"] = feedback
         error = "处理时间已达上限。"
+        split_batch = False
         for _ in range(2):
+            if aborted.is_set():
+                return {}, None
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                error = "处理时间已达上限。"
                 break
             try:
                 value = subtitle_ai._request_json(
@@ -154,6 +170,26 @@ def translate_subtitle_lines(
             except (subtitle_ai.SubtitleAIError, SubtitleTranslationError) as exc:
                 error = str(exc)
                 body["previous_error"] = error
+                split_batch = isinstance(exc, SubtitleTranslationError) or exc.split_batch
+                if isinstance(exc, subtitle_ai.SubtitleAIError) and not exc.retryable:
+                    split_batch = False
+                    break
+        # Retrying the same large prompt can reproduce the same malformed or
+        # incomplete output. Reduce only the failed work, including in review;
+        # never renumber cues, reset the deadline or accept a partial response.
+        if (split_batch and len(batch) > 1 and depth < MAX_BATCH_SPLIT_DEPTH
+                and time.monotonic() < deadline and not aborted.is_set()):
+            logger.warning("Splitting subtitle %s batch %d-%d after: %s",
+                           body["task"], first + 1, last, error)
+            midpoint = len(batch) // 2
+            translated = {}
+            for part in (batch[:midpoint], batch[midpoint:]):
+                result, part_error = process(part, draft, depth + 1, error)
+                if part_error or aborted.is_set():
+                    return {}, part_error
+                translated.update(result)
+            return translated, None
+        aborted.set()
         return {}, f"第 {batch[0]['id']}–{batch[-1]['id']} 条：{error}"
 
     draft = None

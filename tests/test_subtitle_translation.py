@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import re
 import unittest
+from collections import Counter
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -94,6 +95,106 @@ class SubtitleTranslationTests(unittest.TestCase):
         middle = next(c for c in calls if c["task"] == "translate_subtitles" and c["cues"][0]["id"] == 3)
         self.assertEqual([c["id"] for c in middle["context"]["before"]], [1, 2])
         self.assertEqual([c["id"] for c in middle["context"]["after"]], [5, 6])
+
+    def test_malformed_577_to_600_recovers_in_translation_and_review(self):
+        lines = [(i, i + 1, f"Sentence {i + 1}", "S1" if i < 576 else "S2")
+                 for i in range(624)]
+        for failure_stage in ("translate_subtitles", "review_subtitle_translation"):
+            with self.subTest(stage=failure_stage):
+                calls = []
+
+                def request(system, body, *args, **kwargs):
+                    calls.append(copy.deepcopy(body))
+                    cues = body["cues"]
+                    if body["task"] == failure_stage and 577 <= cues[0]["id"] <= 600 and len(cues) > 6:
+                        # Exercise the same JSON parsing failure as the real export.
+                        return subtitle_ai._extract_json('{"translations":[')
+                    reviewing = body["task"] == "review_subtitle_translation"
+                    if reviewing:
+                        self.assertEqual([c["translation"] for c in cues],
+                                         [f"译文{c['id']}" for c in cues])
+                    prefix = "复审" if reviewing else "译文"
+                    return {"translations": [{"id": c["id"], "text": f"{prefix}{c['id']}", "aligned": True}
+                                             for c in reversed(cues)]}
+
+                with patch.object(subtitle_ai, "_request_json", side_effect=request):
+                    result = translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic")
+                self.assertEqual(result, [(s, e, f"复审{i + 1}", who)
+                                          for i, (s, e, _, who) in enumerate(lines)])
+                counts = Counter((b["task"], b["cues"][0]["id"], b["cues"][-1]["id"]) for b in calls)
+                for stage in ("translate_subtitles", "review_subtitle_translation"):
+                    for start in range(1, 625, 24):
+                        self.assertEqual(counts[stage, start, start + 23],
+                                         2 if stage == failure_stage and start == 577 else 1)
+                self.assertEqual(counts[failure_stage, 577, 588], 2)
+                self.assertEqual(counts[failure_stage, 589, 600], 2)
+                for start in range(577, 601, 6):
+                    self.assertEqual(counts[failure_stage, start, start + 5], 1)
+                child = next(b for b in calls if b["task"] == failure_stage
+                             and b["cues"][0]["id"] == 577 and len(b["cues"]) == 6)
+                self.assertIn("有效 JSON", child["previous_error"])
+                self.assertEqual([c["id"] for c in child["context"]["before"]], [574, 575, 576])
+                self.assertEqual([c["id"] for c in child["context"]["after"]], [583, 584, 585])
+
+    def test_incomplete_translation_and_unaligned_review_can_recover_in_smaller_batches(self):
+        lines = [(i, i + 1, "Hello", "S1") for i in range(24)]
+        for failure_stage in ("translate_subtitles", "review_subtitle_translation"):
+            with self.subTest(stage=failure_stage):
+                def request(system, body, *args, **kwargs):
+                    items = [{"id": c["id"], "text": "你好", "aligned": True} for c in body["cues"]]
+                    if body["task"] == failure_stage and len(items) > 3:
+                        if failure_stage == "translate_subtitles":
+                            items.pop()
+                        else:
+                            items[0]["aligned"] = False
+                    return {"translations": items}
+
+                with patch.object(subtitle_ai, "_request_json", side_effect=request):
+                    result = translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic")
+                self.assertEqual(result, [(s, e, "你好", who) for s, e, _, who in lines])
+
+    def test_persistent_bad_output_has_bounded_splits_and_never_exports(self):
+        lines = [(i, i + 1, "Hello", "S1") for i in range(24)]
+        with patch.object(translation, "MAX_BATCH_SPLIT_DEPTH", 2), \
+             patch.object(subtitle_ai, "_request_json", return_value={"translations": []}) as request:
+            with self.assertRaisesRegex(translation.SubtitleTranslationError, "第 1–6 条"):
+                translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic")
+        self.assertEqual(request.call_count, 6)
+        self.assertTrue(all(c.args[1]["task"] == "translate_subtitles" for c in request.call_args_list))
+
+    def test_network_failures_retry_without_splitting(self):
+        lines = [(i, i + 1, "Hello", "S1") for i in range(24)]
+        with patch.object(subtitle_ai, "_request_json", side_effect=subtitle_ai.SubtitleAIError("连接失败")) as request:
+            with self.assertRaisesRegex(translation.SubtitleTranslationError, "连接失败"):
+                translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic")
+        self.assertEqual(request.call_count, 2)
+        self.assertTrue(all(len(c.args[1]["cues"]) == 24 for c in request.call_args_list))
+
+    def test_permanent_api_failure_stops_retries_and_queued_batches(self):
+        lines = [(i, i + 1, "Hello", "S1") for i in range(96)]
+        with patch.object(subtitle_ai, "MAX_WORKERS", 1), \
+             patch.object(subtitle_ai, "_request_json", side_effect=subtitle_ai.SubtitleAIError(
+                 "HTTP 401", retryable=False)) as request:
+            with self.assertRaisesRegex(translation.SubtitleTranslationError, "HTTP 401"):
+                translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic")
+        request.assert_called_once()
+
+    def test_split_retries_share_the_original_deadline(self):
+        lines = [(i, i + 1, "Hello", "S1") for i in range(24)]
+        now, timeouts = [0.0], []
+
+        def request(system, body, api_key, base_url, model, timeout, **kwargs):
+            timeouts.append(timeout)
+            now[0] += 0.4
+            return {"translations": []}
+
+        with patch.object(translation.time, "monotonic", side_effect=lambda: now[0]), \
+             patch.object(subtitle_ai, "_request_json", side_effect=request):
+            with self.assertRaisesRegex(translation.SubtitleTranslationError, "处理时间已达上限"):
+                translation.translate_subtitle_lines(lines, "Chinese", api_key="synthetic", deadline=1.0)
+        self.assertEqual(len(timeouts), 3)
+        for actual, expected in zip(timeouts, (1.0, 0.6, 0.2)):
+            self.assertAlmostEqual(actual, expected)
 
     def test_missing_key_deadline_and_request_failures_are_explicit(self):
         lines = [(0, 1, "Hello", "S1")]
