@@ -17,7 +17,7 @@ def run(request: dict) -> None:
     from mlx_whisper.load_models import load_model
     from mlx_whisper.tokenizer import get_tokenizer
     from mlx_whisper.timing import find_alignment
-    from .word_timing import partition_words
+    from .word_timing import partition_words, validated_words
 
     model = load_model(str(model_path), dtype=mx.float16)
     language = request.get("language")
@@ -30,35 +30,52 @@ def run(request: dict) -> None:
         if stream.samplerate != 16000 or stream.channels != 1:
             raise RuntimeError("Expected mono 16 kHz audio")
         duration = len(stream) / 16000
+
+        def align(items: list[dict], padding: float = 0.5) -> list[list[dict]]:
+            nonlocal language, tokenizer
+            start = max(0, items[0]["start"] - padding)
+            end = min(duration, items[-1]["end"] + padding)
+            if not 0 < end - start <= 30:
+                raise ValueError("Alignment window exceeds 30 seconds")
+            stream.seek(round(start * 16000))
+            audio = stream.read(round((end - start) * 16000), dtype="float32")
+            mel = log_mel_spectrogram(audio, n_mels=model.dims.n_mels, padding=N_SAMPLES)
+            mel = pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16)
+            if tokenizer is None:
+                if language is None:
+                    from mlx_whisper.decoding import detect_language
+                    _, probabilities = detect_language(model, mel)
+                    language = max(probabilities, key=probabilities.get)
+                tokenizer = get_tokenizer(model.is_multilingual, num_languages=model.num_languages,
+                                          language=language, task="transcribe")
+            tokens = tokenizer.encode(" " + " ".join(item["text"] for item in items), disallowed_special=())
+            if len(tokens) > model.dims.n_text_ctx - 8:
+                raise ValueError("Too much text in alignment window")
+            alignment = find_alignment(model, tokenizer, tokens, mel, len(audio) // HOP_LENGTH)
+            words = [{"word": word.word, "start": round(start + float(word.start), 3),
+                      "end": round(start + float(word.end), 3)} for word in alignment]
+            parts = partition_words([item["text"] for item in items], words)
+            if parts is None:
+                raise ValueError("Incomplete word alignment")
+            return parts
+
         for index, batch in enumerate(request["batches"]):
+            items = batch["items"]
+            first, last = batch["core"]
+            core = items[first:last]
             try:
-                items = batch["items"]
-                start = max(0, items[0]["start"] - 0.5)
-                end = min(duration, items[-1]["end"] + 0.5)
-                if not 0 < end - start <= 30:
-                    raise ValueError("Alignment window exceeds 30 seconds")
-                stream.seek(round(start * 16000))
-                audio = stream.read(round((end - start) * 16000), dtype="float32")
-                mel = log_mel_spectrogram(audio, n_mels=model.dims.n_mels, padding=N_SAMPLES)
-                mel = pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16)
-                if tokenizer is None:
-                    if language is None:
-                        from mlx_whisper.decoding import detect_language
-                        _, probabilities = detect_language(model, mel)
-                        language = max(probabilities, key=probabilities.get)
-                    tokenizer = get_tokenizer(model.is_multilingual, num_languages=model.num_languages,
-                                              language=language, task="transcribe")
-                tokens = tokenizer.encode(" " + " ".join(item["text"] for item in items))
-                if len(tokens) > model.dims.n_text_ctx - 8:
-                    raise ValueError("Too much text in alignment window")
-                alignment = find_alignment(model, tokenizer, tokens, mel, len(audio) // HOP_LENGTH)
-                words = [{"word": word.word, "start": round(start + float(word.start), 3),
-                          "end": round(start + float(word.end), 3)} for word in alignment]
-                parts = partition_words([item["text"] for item in items], words)
-                if parts is None:
-                    raise ValueError("Incomplete word alignment")
-                first, last = batch["core"]
-                print(json.dumps({"index": index, "words": parts[first:last]}, ensure_ascii=False), flush=True)
+                try:
+                    parts = align(items)[first:last]
+                except ValueError:
+                    parts = [None] * len(core)
+                # Retry only missing words in the failed clip, without new
+                # model loads or allowing context to bleed into its neighbours.
+                for i, item in enumerate(core):
+                    if not batch["needed"][i]:
+                        parts[i] = None
+                    elif not validated_words(item["text"], parts[i]):
+                        parts[i] = align([item], padding=0)[0]
+                print(json.dumps({"index": index, "words": parts}, ensure_ascii=False), flush=True)
             except Exception:
                 print(json.dumps({"index": index, "error": "alignment_failed"}), flush=True)
 

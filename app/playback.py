@@ -1,12 +1,10 @@
 """Read-only mapping from displayed transcript text to original audio times."""
 from __future__ import annotations
 
-import json
 import re
 from difflib import SequenceMatcher
-from pathlib import Path
-from typing import Any
 
+from .subtitle_alignment import resolve_timing
 from .word_timing import display_word_times, segment_words, text_key
 
 
@@ -99,26 +97,43 @@ def _align(source: list[str], spans: list[Span], target: list[str],
     return result
 
 
-def _with_cached_words(segments: list[dict], cache: Path) -> list[dict]:
-    try:
-        if cache.is_symlink() or not cache.is_file():
-            return segments
-        data = json.loads(cache.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+def _playback_sources(snapshot: dict) -> list[dict]:
+    """Prefer the shared sentence timings. During an edit/retry, fall back to
+    the matching raw chunk rather than spreading an edit over the whole turn.
+    """
+    segments = snapshot["segments"]
+    raw = snapshot["raw_segments"]
+    if not raw or all(item.get("words") for item in segments):
         return segments
-    if not isinstance(data, list) or len(data) != len(segments):
-        return segments
-    # _source validates cached text and timestamps against every ASR chunk.
-    return [segment if segment.get("words") else dict(segment, words=words)
-            for segment, words in zip(segments, data)]
+    result = []
+    cursor = 0
+    for chunk in raw:
+        first = cursor
+        while cursor < len(segments) and segments[cursor]["start"] < chunk["end"] - 1e-6:
+            cursor += 1
+        group = segments[first:cursor]
+        if (chunk.get("words") and any(not item.get("words") for item in group)
+                and group[0]["start"] >= chunk["start"] - .5
+                and group[-1]["end"] <= chunk["end"] + .5):
+            result.append(chunk)
+        else:
+            result.extend(group)
+    result.extend(segments[cursor:])
+    return result
 
 
-def playback_map(job: dict, cache: Path | None = None) -> dict:
+def job_playback(job: dict, *, deadline: float | None = None) -> dict:
+    snapshot, report = resolve_timing(job, deadline=deadline)
+    result = playback_map(job, segments=_playback_sources(snapshot))
+    result["needs_alignment"] = report["aligned_segments"] < report["total_segments"]
+    return result
+
+
+def playback_map(job: dict, *, segments: list[dict] | None = None) -> dict:
     """Return UTF-16 ranges for AppKit without mutating saved text or subtitles."""
     paragraphs = job.get("paragraphs") or []
-    segments = job.get("raw_segments") or job.get("segments") or []
-    if cache is not None and job.get("raw_segments"):
-        segments = _with_cached_words(segments, cache)
+    if segments is None:
+        segments = job.get("raw_segments") or job.get("segments") or []
     rows: list[list[dict]] = [[] for _ in paragraphs]
     estimated = not segments
     first = cursor = 0
@@ -158,6 +173,8 @@ def playback_map(job: dict, cache: Path | None = None) -> dict:
                 ranges.append((index, offset, length))
                 target.append(match[0])
                 consumed, offset = match.end(), offset + length
+        if "".join(map(text_key, source)) != "".join(map(text_key, target)):
+            estimated = True
         aligned = _align(source, spans, target, start, end)
         for (index, offset, length), (left, right) in zip(ranges, aligned):
             rows[index].append(dict(offset=offset, length=length, start=left, end=right))

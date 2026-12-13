@@ -45,7 +45,7 @@ from .formatting import build_paragraphs, split_segments_at_sentences
 from .job_setup import build_job as build_job_data
 from .job_setup import validate_job_options
 from .pipeline import run_pipeline
-from .playback import playback_map
+from .playback import job_playback
 from .secrets import pop_job_secrets, set_job_secret
 from .segmentation import SegmentationError, semantic_paragraph_breaks
 from .subtitle_ai import smart_subtitle_lines
@@ -267,7 +267,7 @@ def _public_job(job: dict[str, Any]) -> dict[str, Any]:
     ]
     result = {key: job.get(key) for key in keys}
     if job.get("status") == "done":
-        result["playback"] = playback_map(job, job_dir(job["id"]) / "playback.json")
+        result["playback"] = job_playback(job)
     return result
 
 

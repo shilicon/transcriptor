@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import copy
+import json
 import unittest
 from unittest.mock import patch
 
-from app import align_playback, main, pipeline
+from app import main, pipeline
 from app.playback import playback_map
 from app.utils import job_dir, load_job, save_job
-from support import isolated_jobs_dir, make_job
+from tests.support import isolated_jobs_dir, make_job
 
 
 class PlaybackTests(unittest.TestCase):
@@ -23,6 +24,7 @@ class PlaybackTests(unittest.TestCase):
         with isolated_jobs_dir():
             job = make_job("alignment", "queued")
             save_job(job)
+            (job_dir("alignment") / "audio.wav").write_bytes(b"fixture")
             (job_dir("alignment") / "input.wav").write_bytes(b"fixture")
             with (
                 patch.object(pipeline, "probe_duration", return_value=10),
@@ -128,11 +130,79 @@ class PlaybackTests(unittest.TestCase):
             save_job(self.job)
             folder = job_dir("playback")
             original = (folder / "job.json").read_bytes()
-            with patch.object(align_playback, "align", return_value=[words]):
-                align_playback.backfill("playback")
+            (folder / "audio.wav").write_bytes(b"fixture")
+            (folder / "playback.json").write_text(json.dumps([words]))
             result = main.get_job("playback")["playback"]
             self.assertFalse(result["estimated"])
             self.assertEqual(result["rows"][0][2]["start"], 6)
             self.assertEqual((folder / "job.json").read_bytes(), original)
             (folder / "playback.json").write_text("broken")
             self.assertTrue(main.get_job("playback")["playback"]["estimated"])
+
+    def test_old_cache_survives_sentence_splitting_but_not_audio_replacement(self):
+        from app.subtitle_alignment import resolve_timing
+        with isolated_jobs_dir():
+            words = self.job["raw_segments"][0].pop("words")
+            self.job["segments"] = [
+                dict(text="One two!", start=0, end=5, speaker_id="S1"),
+                dict(text="THREE", start=5, end=10, speaker_id="S1"),
+            ]
+            save_job(self.job)
+            folder = job_dir("playback")
+            audio = folder / "audio.wav"
+            audio.write_bytes(b"first")
+            (folder / "playback.json").write_text(json.dumps([words]))
+            snapshot, report = resolve_timing(self.job)
+            self.assertTrue(report["complete"])
+            self.assertEqual(snapshot["segments"][1]["start"], 6)
+            self.assertEqual(main.get_job("playback")["playback"]["rows"][0][2]["start"], 6)
+            audio.write_bytes(b"second")
+            self.assertEqual(resolve_timing(self.job)[1]["aligned_segments"], 0)
+            self.assertTrue(main.get_job("playback")["playback"]["needs_alignment"])
+
+    def test_playback_and_export_share_cache_in_either_order(self):
+        import time
+        from app import subtitle_alignment as timing
+        from app.playback import job_playback
+        from tests.test_word_timing import fake_worker
+
+        for export_first in (True, False):
+            with (
+                self.subTest(export_first=export_first),
+                isolated_jobs_dir(),
+                patch.object(timing, "model_path"),
+                patch.object(timing, "_run_worker", side_effect=fake_worker) as worker,
+            ):
+                job = make_job("shared", text="Hello, world!")
+                save_job(job)
+                folder = job_dir("shared")
+                (folder / "audio.wav").write_bytes(b"original")
+                job_file = (folder / "job.json").read_bytes()
+                self.assertTrue(main.get_job("shared")["playback"]["needs_alignment"])
+                worker.assert_not_called()
+                deadline = time.monotonic() + 5
+                if export_first:
+                    timing.prepare_subtitle_timing(job, deadline=deadline)
+                else:
+                    job_playback(job, deadline=deadline)
+
+                job["segments"][0]["text"] = "HELLO world."
+                snapshot, report = timing.prepare_subtitle_timing(job, deadline=deadline)
+                info = job_playback(job)
+                self.assertTrue(report["complete"])
+                self.assertFalse(info["needs_alignment"])
+                self.assertEqual(info["rows"][0][1]["start"], snapshot["segments"][0]["words"][1]["start"])
+                self.assertEqual(worker.call_count, 1)
+                self.assertFalse((folder / "playback.json").exists())
+                self.assertEqual((folder / "job.json").read_bytes(), job_file)
+                (folder / "audio.wav").write_bytes(b"replacement")
+                self.assertTrue(job_playback(job)["estimated"])
+
+    def test_read_only_playback_does_not_wait_for_model_lock(self):
+        from app import subtitle_alignment as timing
+        with isolated_jobs_dir(), patch.object(timing, "_MODEL_LOCK") as lock:
+            save_job(self.job)
+            (job_dir("playback") / "audio.wav").write_bytes(b"audio")
+            info = main.get_job("playback")["playback"]
+            self.assertTrue(info["estimated"])
+            lock.acquire.assert_not_called()

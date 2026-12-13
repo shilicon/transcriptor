@@ -1,7 +1,6 @@
-"""Local, cached acoustic alignment for old or edited subtitle sources."""
+"""Shared acoustic timing for transcript playback and subtitle export."""
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import os
@@ -18,7 +17,7 @@ from .config import BASE_DIR, WHISPER_MODELS
 from .subtitles import export_subtitle_segments
 from .transcribe import model_path
 from .utils import is_job_deleted, job_dir, job_lock
-from .word_timing import audio_identity, validated_words
+from .word_timing import audio_identity, partition_words, text_key, validated_words
 
 _MODEL_LOCK = threading.Lock()
 _VERSION = 1
@@ -53,16 +52,22 @@ def _batches(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return batches
 
 
-def _key(batch: dict, identity: dict, model: str, language: str) -> str:
-    value = [_VERSION, identity, model, language, batch["items"], batch["core"]]
+def _key(batch: dict, identity: dict, model: str, language: str, *, legacy: bool = False) -> str:
+    items = batch["items"]
+    if not legacy:
+        items = [dict(item, text=text_key(item["text"])) for item in items]
+    value = [_VERSION, identity, model, language, items, batch["core"]]
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def _read_cache(folder: Path) -> dict:
     try:
-        value = json.loads((folder / _CACHE_NAME).read_text())
+        path = folder / _CACHE_NAME
+        if path.is_symlink():
+            return {}
+        value = json.loads(path.read_text())
         return value["batches"] if value.get("version") == _VERSION and isinstance(value.get("batches"), dict) else {}
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return {}
 
 
@@ -132,6 +137,9 @@ def _apply_batch(segments: list[dict], batch: dict, value: Any) -> bool:
     window_end = batch["items"][-1]["end"] + 0.5
     previous = window_start
     for index, words in zip(batch["indices"], value):
+        if segments[index].get("words"):
+            checked.append(None)
+            continue
         valid = validated_words(segments[index]["text"], words)
         if (not valid or valid[0]["start"] < previous - 0.001
                 or valid[-1]["end"] > window_end + 0.02):
@@ -146,75 +154,153 @@ def _apply_batch(segments: list[dict], batch: dict, value: Any) -> bool:
     return True
 
 
-def prepare_subtitle_timing(
-    job: dict[str, Any], *, deadline: float,
-    on_progress: Callable[[str], None] | None = None,
+def _legacy_rows(audio: Path, identity: dict, count: int) -> list:
+    # Legacy playback.json has no audio fingerprint. Only import it if the
+    # audio predates the cache. Text and time bounds are still checked per row.
+    path = audio.with_name("playback.json")
+    try:
+        if (path.is_symlink() or not path.is_file()
+                or path.stat().st_mtime_ns < max(identity["mtime_ns"], identity["ctime_ns"])):
+            return []
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        return rows if isinstance(rows, list) and len(rows) == count else []
+    except (OSError, ValueError, RecursionError):
+        return []
+
+
+def _raw_sources(job: dict, audio: Path, identity: dict | None) -> list[dict]:
+    raw = job.get("raw_segments") or []
+    native = identity is not None and job.get("word_timing_audio") == identity
+    legacy = (_legacy_rows(audio, identity, len(raw))
+              if identity and not job.get("word_timing_audio") else [])
+    result = []
+    for index, item in enumerate(raw):
+        segment = dict(item)
+        values = segment.pop("words", None)
+        if native:
+            words = validated_words(item["text"], values, start=item["start"], end=item["end"])
+        elif legacy:
+            words = validated_words(item["text"], legacy[index], start=item["start"],
+                                    end=item["end"], tolerance=0.5)
+            if words:
+                # The old aligner included up to half a second of context.
+                # Match the old player's clipping, without inventing any
+                # positive duration for words outside the actual ASR chunk.
+                for word in words:
+                    for key in ("start", "end"):
+                        word[key] = min(item["end"], max(item["start"], word[key]))
+                words = validated_words(item["text"], words)
+        else:
+            words = None
+        if words:
+            segment["words"] = words
+        result.append(segment)
+    return result
+
+
+def _inherit_raw(raw: list[dict], segments: list[dict]) -> None:
+    """Recover sentence anchors from original ASR chunks, including old caches.
+
+    Only an exact normalized match at an acoustic boundary can supply subtitle
+    timing. An edited chunk can still supply local playback hints separately.
+    """
+    cursor = 0
+    for chunk in raw:
+        first = cursor
+        while cursor < len(segments) and segments[cursor]["start"] < chunk["end"] - 1e-6:
+            cursor += 1
+        group = segments[first:cursor]
+        if (not group or not chunk.get("words") or all(s.get("words") for s in group)
+                or group[0]["start"] < chunk["start"] - .02
+                or group[-1]["end"] > chunk["end"] + .02):
+            continue
+        parts = partition_words([s["text"] for s in group], chunk["words"])
+        if parts:
+            for item, words in zip(group, parts):
+                if not item.get("words") and words[-1]["end"] > words[0]["start"]:
+                    item["words"] = words
+
+
+def _resolve_batches(job: dict, segments: list[dict], identity: dict, audio: Path,
+                     deadline: float | None) -> str:
+    settings = job.get("settings") or {}
+    model_key = settings.get("model") or "large-v3"
+    model = str(WHISPER_MODELS[model_key])
+    language = settings.get("language") or "auto"
+    cache = _read_cache(audio.parent)
+    used_cache = {}
+    pending = []
+    for batch in _batches(segments):
+        key = _key(batch, identity, model, language)
+        batch["key"] = key
+        batch["needed"] = [not segments[index].get("words") for index in batch["indices"]]
+        if not any(batch["needed"]):
+            continue
+        cached = cache.get(key)
+        if cached is None:
+            cached = cache.get(_key(batch, identity, model, language, legacy=True))
+        if _apply_batch(segments, batch, cached):
+            used_cache[key] = cached
+        else:
+            pending.append(batch)
+    if not pending or deadline is None:
+        return ""
+    model_path(model_key)
+    request = {"audio": str(audio), "model": model, "language": language, "batches": pending}
+    seen = set()
+    failure = ""
+    for result in _run_worker(request, deadline, job["id"]):
+        index = result.get("index")
+        if not isinstance(index, int) or index not in range(len(pending)) or index in seen:
+            raise AlignmentError("时间对齐批次不完整。")
+        seen.add(index)
+        batch = pending[index]
+        if result.get("error") or not _apply_batch(segments, batch, result.get("words")):
+            failure = "部分语音未能可靠地匹配原文。"
+            continue
+        used_cache[batch["key"]] = result["words"]
+        _save_cache(job["id"], used_cache, audio, identity)
+    if len(seen) != len(pending):
+        raise AlignmentError("时间对齐未完成，请重试。")
+    return failure
+
+
+def resolve_timing(
+    job: dict[str, Any], *, deadline: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return an export-only snapshot and explicit timing status, even on failure."""
-    aligned = copy.deepcopy(job)
+    """Read a snapshot immediately. Only an explicit deadline allows inference."""
     job_id = job["id"]
     audio = job_dir(job_id) / "audio.wav"
     identity = audio_identity(audio)
+    raw = _raw_sources(job, audio, identity)
+    source = job.get("segments") or raw or job.get("paragraphs") or []
     if not identity or job.get("word_timing_audio") != identity:
-        for segment in aligned.get("segments") or []:
-            segment.pop("words", None)
-    segments = export_subtitle_segments(aligned)
-    aligned["segments"] = segments
+        source = [dict(s, words=None) for s in source]
+    segments = export_subtitle_segments({**job, "segments": source})
+    _inherit_raw(raw, segments)
+    aligned = {**job, "segments": segments, "raw_segments": raw}
     failure = ""
-    if on_progress:
-        on_progress("aligning_audio")
-    missing = [segment for segment in segments if not segment.get("words")]
     try:
-        if missing:
+        if any(not segment.get("words") for segment in segments):
             if not identity:
                 raise AlignmentError("找不到本地音频。")
-            budget = min(deadline, time.monotonic() + 210)
-            if not _MODEL_LOCK.acquire(timeout=max(0, budget - time.monotonic())):
-                raise AlignmentError("语音模型正忙，请稍后重试。")
-            try:
-                settings = job.get("settings") or {}
-                model_key = settings.get("model") or "large-v3"
-                model = str(WHISPER_MODELS[model_key])
-                language = settings.get("language") or "auto"
-                batches = _batches(segments)
-                cache = _read_cache(job_dir(job_id))
-                used_cache = {}
-                pending = []
-                for batch in batches:
-                    key = _key(batch, identity, model, language)
-                    batch["key"] = key
-                    if all(segments[index].get("words") for index in batch["indices"]):
-                        continue
-                    if _apply_batch(segments, batch, cache.get(key)):
-                        used_cache[key] = cache[key]
-                    else:
-                        pending.append(batch)
-                request = {"audio": str(audio), "model": model, "language": language, "batches": pending}
-                if pending:
-                    model_path(model_key)
-                    # Keep previous valid batches if a later batch fails or times out.
-                    used_cache.update({b["key"]: cache[b["key"]] for b in batches if b["key"] in cache})
-                    seen = set()
-                    for result in _run_worker(request, budget, job_id):
-                        index = result.get("index")
-                        if not isinstance(index, int) or index not in range(len(pending)) or index in seen:
-                            raise AlignmentError("时间对齐批次不完整。")
-                        seen.add(index)
-                        batch = pending[index]
-                        if result.get("error") or not _apply_batch(segments, batch, result.get("words")):
-                            failure = "部分语音未能可靠地匹配原文。"
-                            continue
-                        used_cache[batch["key"]] = result["words"]
-                        _save_cache(job_id, used_cache, audio, identity)
-                    if len(seen) != len(pending):
-                        raise AlignmentError("时间对齐未完成，请重新导出。")
-            finally:
-                _MODEL_LOCK.release()
+            if deadline is None:
+                failure = _resolve_batches(job, segments, identity, audio, None)
+            else:
+                budget = min(deadline, time.monotonic() + 210)
+                if not _MODEL_LOCK.acquire(timeout=max(0, budget - time.monotonic())):
+                    raise AlignmentError("语音模型正忙，请稍后重试。")
+                try:
+                    # Re-read after waiting: playback and export may have
+                    # requested the same uncached batches at the same time.
+                    failure = _resolve_batches(job, segments, identity, audio, budget)
+                finally:
+                    _MODEL_LOCK.release()
     except Exception as exc:
         failure = str(exc) if isinstance(exc, AlignmentError) else "本地时间对齐暂时不可用，请重试。"
 
     if audio_identity(audio) != identity:
-        for segment in segments:
+        for segment in segments + raw:
             segment.pop("words", None)
         failure = "音频在对齐期间有更新，请重新导出。"
 
@@ -247,3 +333,12 @@ def prepare_subtitle_timing(
                      "timing": "acoustic" if complete else "mixed" if count else "estimated",
                      "message": "" if complete else "字幕时间对齐未完成。" + failure
                      + " 部分字幕仍使用估算时间，可能提前或延后；建议重试，或确认继续导出。"}
+
+
+def prepare_subtitle_timing(
+    job: dict[str, Any], *, deadline: float,
+    on_progress: Callable[[str], None] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    if on_progress:
+        on_progress("aligning_audio")
+    return resolve_timing(job, deadline=deadline)
