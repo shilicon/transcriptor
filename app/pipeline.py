@@ -23,6 +23,7 @@ from .diarize import diarize_turns
 from .download import download_audio
 from .exporters import write_exports
 from .formatting import build_paragraphs, build_speakers, split_segments_at_sentences
+from .playback import validated_words
 from .secrets import pop_job_secrets
 from .segmentation import SegmentationError, semantic_paragraph_breaks
 from .subtitles import sync_subtitle_segments
@@ -192,6 +193,15 @@ def run_pipeline(job_id: str) -> None:
             speaker_id = f"S{int(speaker) + 1}"
             raw["speaker_id"] = speaker_id
             subtitle["speaker_id"] = speaker_id
+        # Keep acoustic anchors only on the immutable ASR chunks. Subtitle
+        # segments are split, corrected and redistributed independently.
+        for raw, segment in zip(raw_segments, segments):
+            words = validated_words(segment)
+            if words:
+                raw["words"] = [
+                    {key: word[key] for key in ("word", "start", "end")}
+                    for word in words
+                ]
         # Whisper segments often end mid-sentence.  Split subtitle segments at
         # sentence boundaries so paragraph building can honor the ~10 sentence
         # design rule instead of accumulating a whole speaker turn.

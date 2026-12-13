@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TranscriptView: View {
     let job: Job
+    let player: TranscriptPlayer
     let editing: Bool
     let translation: [String: String]?
     let translationLanguage: String
@@ -40,7 +41,7 @@ struct TranscriptView: View {
     }
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.element.id) { blockIndex, block in
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -57,6 +58,7 @@ struct TranscriptView: View {
 
                     ForEach(block.indices, id: \.self) { index in
                         paragraphView(index: index)
+                            .id("paragraph-\(index)")
                     }
                 }
             }
@@ -93,9 +95,17 @@ struct TranscriptView: View {
                         .foregroundStyle(color)
                 }
 
-                Text(Format.timestamp(paragraph.start))
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                Button {
+                    let first = player.lines.indices.contains(index) ? player.lines[index].words.first : nil
+                    player.play(from: first?.start ?? paragraph.start)
+                } label: {
+                    Label(Format.timestamp(paragraph.start), systemImage: "play.circle")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(player.duration == 0)
+                .help("从本段开始播放")
 
                 Spacer(minLength: 0)
             }
@@ -125,6 +135,11 @@ struct TranscriptView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.10))
                 )
+            } else if player.duration > 0, player.lines.indices.contains(index) {
+                PlaybackText(text: paragraph.text, line: player.lines[index]) { time in
+                    player.play(from: time)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(paragraph.text)
                     .font(.body)

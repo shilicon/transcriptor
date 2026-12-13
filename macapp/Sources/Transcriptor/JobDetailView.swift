@@ -42,6 +42,7 @@ struct JobDetailView: View {
     @EnvironmentObject private var model: AppModel
 
     @State private var selectedTab: DetailTab = .transcript
+    @State private var player = TranscriptPlayer()
     @State private var speakerNames: [String: String] = [:]
     @State private var showDeleteConfirm = false
     @State private var showUndoConfirm = false
@@ -74,7 +75,7 @@ struct JobDetailView: View {
         }
     }
 
-    var body: some View {
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
@@ -115,6 +116,39 @@ struct JobDetailView: View {
             .frame(maxWidth: .infinity, alignment: .top)
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var canFollow: Bool {
+        selectedTab == .transcript && !model.editingTranscript
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            page
+                .onChange(of: canFollow && player.follow ? player.currentParagraph : nil) { _, row in
+                    guard let row else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("paragraph-\(row)", anchor: .center)
+                    }
+                }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if current.isDone && selectedTab == .transcript {
+                PlaybackBar(player: player, estimated: current.playback?.estimated == true,
+                            canFollow: canFollow)
+            }
+        }
+        .onChange(of: current.isDone, initial: true) { _, done in
+            if done {
+                player.load(TranscriptPlayer.audioURL(root: model.backend.repoRoot, jobID: current.id))
+                player.setMap(current.playback)
+            } else {
+                player.close()
+            }
+        }
+        .onChange(of: current.playback) { _, map in player.setMap(map) }
+        .onChange(of: selectedTab) { _, _ in player.pause() }
+        .onDisappear { player.close() }
         .onAppear {
             syncSpeakerNames()
             if !translationLanguages.contains(translationTarget) {
@@ -463,6 +497,7 @@ struct JobDetailView: View {
                 case .transcript:
                     TranscriptView(
                         job: current,
+                        player: player,
                         editing: model.editingTranscript,
                         translation: showTranslations && !model.editingTranscript
                             ? currentTranslation?.texts

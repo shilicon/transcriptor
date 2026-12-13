@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
+
+from .playback import validated_words as _validated_words
 
 ProgressFn = Callable[[str, float], None]
 
@@ -72,29 +73,6 @@ def _nearest_segment(segment: dict[str, Any], segments: list[dict[str, Any]], in
         gap = max(0.0, a - end, start - b)
         return (gap - overlap, abs((start + end) - (a + b)))
     return min(indices, key=distance)
-
-
-def _validated_words(segment: dict[str, Any]) -> list[dict[str, Any]]:
-    words = segment.get("words")
-    if not isinstance(words, list) or not words:
-        return []
-    last = float(segment['start']) - 0.5
-    normalized = []
-    try:
-        for word in words:
-            start, end = float(word['start']), float(word['end'])
-            if (not isinstance(word['word'], str) or not word['word'].strip()
-                    or not math.isfinite(start) or not math.isfinite(end)
-                    or start < last - .05 or end < start
-                    or end > float(segment['end']) + .5):
-                return []
-            last = end
-            normalized.append(dict(word, start=start, end=end))
-        if ''.join(''.join(w['word'] for w in words).split()) != ''.join(segment['text'].split()):
-            return []
-    except (KeyError, TypeError, ValueError):
-        return []
-    return normalized
 
 
 def _decode_word_labels(scores, words, default, before, after):

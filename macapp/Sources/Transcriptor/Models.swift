@@ -101,6 +101,20 @@ struct JobSummary: Codable, Identifiable, Hashable {
     var statusValue: JobStatus { JobStatus(rawValue: status) ?? .queued }
 }
 
+struct PlaybackMap: Codable, Equatable {
+    struct Word: Codable, Equatable {
+        let offset: Int
+        let length: Int
+        let start: Double
+        let end: Double
+
+        var range: NSRange { NSRange(location: offset, length: length) }
+    }
+
+    let rows: [[Word]]
+    let estimated: Bool
+}
+
 struct Job: Codable, Identifiable {
     var id: String
     var title: String
@@ -120,6 +134,7 @@ struct Job: Codable, Identifiable {
     var correction: CorrectionInfo?
     var correctionWarning: String?
     var resegmentWarning: String?
+    var playback: PlaybackMap?
 
     var statusValue: JobStatus { JobStatus(rawValue: status) ?? .queued }
     var duration: Double? { audio?.duration }
